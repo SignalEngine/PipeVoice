@@ -24,6 +24,10 @@ log = logging.getLogger("wisprlite")
 POLAR_API = "https://api.polar.sh"  # production store (sandbox: https://sandbox-api.polar.sh)
 ORG_ID = "c041fdaa-adf3-449f-81ed-aa10140070b2"
 USER_AGENT = "Pipevoice-cloud"  # Polar's Cloudflare rejects Python's default
+# Monthly £3 + yearly £25, 7 days free. The founder link: yearly £18 first year.
+CHECKOUT_URL = "https://buy.polar.sh/polar_cl_Nnzu2K90SyW4oORnlZydgfwt4y29fLgjIyGSZ1HIRYK"
+FOUNDER_URL = "https://buy.polar.sh/polar_cl_N5xVbXQzIohcE72iA9ADOPPKYXHRL7T4jRKXE3nAMDg"
+PORTAL_URL = "https://polar.sh/pipevoice/portal"  # sign in: checkout email + 6-digit code
 ENGINE_AFTER_REMOVE = "local"  # needs no key, so dictation keeps working
 
 _sync_lock = threading.Lock()

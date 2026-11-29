@@ -27,7 +27,7 @@ PipeVoice is a free Windows voice-typing app: hold a hotkey, speak, and the tran
 | `typer.py` | Text injection (paste/type), `press_enter`, `apply_replacements`, clipboard fallback. |
 | `foreground.py` | Windows-only focused-window detection via `ctypes`; no-text-target check. |
 | `config.py` | `Config` dataclass → `config.json`; the config-vs-secrets split; `.env` loading. |
-| `welcome.py` / `keyprompt.py` / `star_prompt.py` | First-run splash, API-key dialog, GitHub-star nudge. |
+| `welcome.py` / `keyprompt.py` / `star_prompt.py` / `cloud_offer.py` | First-run splash, API-key dialog, GitHub-star nudge, one-time Cloud offer for existing users. |
 | `tray.py` | pystray menu + state-colored mic icon. |
 | `updater.py` | Silent GitHub-Releases self-updater (SHA-256 verified). |
 | `about.py` | About window / Settings "About" tab + in-window update. |

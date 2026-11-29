@@ -44,6 +44,13 @@ def hotkey_rows(cfg) -> list[tuple[str, str]]:
     return [(_pretty(c), w) for c, w in rows if c]
 
 
+def apply_choice(cfg, choice: str):
+    """What a setup choice changes: "cloud" | "local" | "advanced" (changes nothing)."""
+    if choice in ("cloud", "local"):
+        cfg.engine = choice
+    return cfg
+
+
 def show_welcome() -> bool:
     """Display the welcome/tutorial. Returns True to continue to Settings."""
     try:

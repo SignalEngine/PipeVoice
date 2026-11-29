@@ -2321,7 +2321,9 @@ class App:
         # One-time, dismissible "star us on GitHub" nudge (counts launches, shows once).
         try:
             from . import star_prompt
-            star_prompt.maybe_show(self.cfg)
+            if not star_prompt.maybe_show(self.cfg):  # one nudge per launch
+                from . import cloud_offer
+                cloud_offer.maybe_show(self.cfg, lambda: self.open_settings(tab="Settings"))
         except Exception:
             pass
 
