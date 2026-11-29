@@ -12,7 +12,8 @@ Plan (Cloud v1, all 9 steps ticked): https://claude.ai/artifact/GhvYHSwmS7bNuASb
 | Site | Privacy page covers Cloud (PR #24). **No pricing section, no buy button anywhere.** |
 | Admin | Cloud panel (PR #23); visitor OS counts from 29 Nov (PR #25). |
 | Proven | Sandbox purchase → Windows dictation (27 Nov). |
-| **Not proven** | A real paid purchase on production. Polar account/payout approval. A PC with no `.env`. Over-cap test. A real revoke. |
+| Proven 29 Nov | **Real £3 purchase on production** (Polar active: checkout, renewals, payouts on) → key → Windows dictation worked. |
+| **Not proven** | A PC with no `.env`. Over-cap test. A real revoke. |
 
 So: **Cloud works but is not sellable yet.** Nobody can find it or buy it from the app or site.
 
@@ -27,7 +28,7 @@ So: **Cloud works but is not sellable yet.** Nobody can find it or buy it from t
 
 ## Next, in order
 
-1. **James: paid test.** Update to 2.52.0, buy £3 monthly with own card, paste key, dictate, refund. Proves the money path. (Blocked on James.)
+1. ✅ **Paid test passed 29 Nov** (James bought £3 monthly; dictation worked).
 2. **Build: "Cloud flow"** (one builder plan, ~1 session):
    - First-run screen in the app: 3 choices: *Cloud: ready in 2 min, 7 days free* (opens checkout, then key box) / *Free local mode* (no key, local Whisper) / *Use my own API keys*.
    - "Get Cloud" button next to the licence box in Settings.
