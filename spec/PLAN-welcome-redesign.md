@@ -41,6 +41,8 @@ Mock (720×600 window, colours from the site):
 - Under "Start free week" (no licence): caption "Opens checkout in your browser. Keep this window open."
 - READY for Cloud, when the trial was started in this window: add "Your free week ends on <date, e.g. 6 December>. Nothing is charged before then." (date = today + 7 days, `f"{d.day} {d:%B}"`), before the cancel link.
 - Returning later after sign-up: the Settings top button (T3b) and the tray item open the Settings tab with the Cloud card; next to the licence box add the line "Already signed up? Paste your key here." The TRAY item "Get PipeVoice Cloud…" opens Settings on that tab (it does NOT open checkout directly); the Settings top button opens checkout AND switches to that tab.
+- READY, both modes: the last line above Done is "Press Done, then use your hotkey. Dictation starts when this window closes." X on READY = Done (already: `go` False, no Settings).
+- Closed mid-signup (trial started in this window, no licence yet, window closed by Keep/X): after the window closes, the app shows a tray toast "To finish Cloud: right-click PipeVoice → Get PipeVoice Cloud… and paste your key." (return a flag from `show_welcome`, or store it in the module, and toast from `App.run` via `self._notify`). Polar emails a trial-ending reminder 3 days before the first charge (Polar setting, already on).
 - Activation status lines stay exactly as today (they are already specific: "Activating…", the server's message, TOO_SLOW, "Or use Free mode for now").
 
 ## T2. Show once to updating users (`app.py`)
