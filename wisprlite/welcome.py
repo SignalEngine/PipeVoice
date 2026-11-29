@@ -336,6 +336,8 @@ def show_welcome() -> bool:
             if deadline is not None and time.monotonic() >= deadline:
                 deadline = None  # unlock once; a late answer is still handled
                 activated(False, TOO_SLOW)
+                # no retry while the first worker still runs: two activations could race
+                activate_btn.config(state="disabled")
             root.after(100, poll)
 
         root.after(100, poll)

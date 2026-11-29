@@ -602,7 +602,10 @@ def test_a_slow_server_unlocks_the_window_then_a_late_success_still_lands(
         ui.activate("PV-KEY")
         assert not unlocked(ui)
         ui.wait_for(TOO_SLOW)
-        assert unlocked(ui) and FREE_LINK in ui.texts()
+        assert FREE_LINK in ui.texts()
+        # leaving is unlocked, a second Activate is not (the first worker still runs)
+        assert [str(ui.find(t).cget("state")) for t in ("Activate", "Use free mode", "I'll set up later")] \
+            == ["disabled", "normal", "normal"]
         release.set()
         ui.wait_for("You're ready.")
         assert "Cancel or see next charge ↗" in ui.texts()
@@ -664,5 +667,22 @@ def test_each_attempt_gets_its_own_limit(monkeypatch):
         assert "Activating…" in ui.texts() and not unlocked(ui)
         release.set()
         ui.wait_for("Key not found")
+
+    drive(monkeypatch, script)
+
+
+def test_a_late_failure_after_the_limit_unlocks_activate(monkeypatch, slow_server):
+    release, reply = slow_server
+    reply["code"] = 404
+    monkeypatch.setattr(welcome, "ACTIVATION_LIMIT_S", 0.4)
+
+    def script(ui):
+        ui.activate("PV-KEY")
+        ui.wait_for(TOO_SLOW)
+        assert str(ui.find("Activate").cget("state")) == "disabled"
+        release.set()
+        ui.wait_for("Key not found")
+        assert unlocked(ui)
+        ui.click("I'll set up later")
 
     drive(monkeypatch, script)
