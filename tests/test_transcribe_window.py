@@ -33,6 +33,10 @@ def _stub_engine():
     mod.transcribe_file = transcribe_file
     mod.transcribe_file_deepgram = transcribe_file_deepgram
     sys.modules["wisprlite.engines.transcribe"] = mod
+    # `from .engines import transcribe` reads the package attribute first, so a real
+    # module imported by an earlier test would win over sys.modules alone.
+    import wisprlite.engines
+    wisprlite.engines.transcribe = mod
     return calls
 
 

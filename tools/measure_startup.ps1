@@ -3,6 +3,9 @@
 #   powershell -ExecutionPolicy Bypass -File measure_startup.ps1            # ~1 minute
 #   powershell -ExecutionPolicy Bypass -File measure_startup.ps1 -Imports   # + slowest imports, ~10 min, needs Python 3.11 (py launcher)
 #
+# Regression check before a release: exits 1 when the median start-up is over -MaxMs (default 1000).
+# Baseline 2026-11-29, v2.52.0 on a Snapdragon X laptop: median 517 ms.
+#
 # Stops the running Pipevoice, launches it -Runs times, then starts it again as normal.
 # "Ready" = the single-instance port 127.0.0.1:49517 is listening. App.run() opens it right
 # after all module imports and App() set-up, just before the overlay/tray/hotkey threads start.
@@ -11,7 +14,8 @@ param(
     [int]$Runs = 5,
     [switch]$Imports,
     [string]$Exe = "$env:LOCALAPPDATA\Programs\Pipevoice\Pipevoice.exe",
-    [string]$Tag = "v2.52.0"
+    [string]$Tag = "v2.52.0",
+    [int]$MaxMs = 1000
 )
 $ErrorActionPreference = "Stop"
 $out = New-Object System.Collections.Generic.List[string]
@@ -65,8 +69,11 @@ for ($i = 1; $i -le $Runs; $i++) {
 }
 if ($ms.Count) {
     $sorted = $ms | Sort-Object
-    Say ("  first run {0} ms (closest to a cold start; a true cold start needs a reboot), median {1} ms, fastest {2} ms" -f $ms[0], $sorted[[int][math]::Floor(($sorted.Count-1)/2)], $sorted[0])
-}
+    $median = $sorted[[int][math]::Floor(($sorted.Count-1)/2)]
+    Say ("  first run {0} ms (closest to a cold start; a true cold start needs a reboot), median {1} ms, fastest {2} ms" -f $ms[0], $median, $sorted[0])
+    $verdict = $(if ($median -le $MaxMs) { "PASS" } else { "FAIL" })
+    Say "  start-up check: $verdict (median $median ms, limit $MaxMs ms)"
+} else { $verdict = "FAIL"; Say "  start-up check: FAIL (no run reached ready)" }
 Start-Process $Exe -WorkingDirectory $dir   # leave Pipevoice running as before
 
 # ---- slowest imports (optional, from source) ------------------------------------
@@ -108,3 +115,4 @@ $report = Join-Path ([Environment]::GetFolderPath("Desktop")) "pipevoice-measure
 $out | Set-Content $report -Encoding UTF8
 $out -join "`r`n" | Set-Clipboard
 Write-Host "`nSaved to $report and copied to the clipboard. Paste it back to Claude."
+if ($verdict -eq "FAIL") { exit 1 }

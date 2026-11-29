@@ -42,16 +42,17 @@ jobs:
       # Behaviour tests on the real Windows deps. The Linux dev box can't import
       # app.py (no numpy/sounddevice), so this is the only place the full suite runs.
       - name: Run tests
-        continue-on-error: true   # BASELINE RUN ONLY: remove before merge
         run: |
           pip install -c constraints.txt pytest
           python -m pytest tests/ -q -p no:cacheprovider -rf --ignore=tests/test_transcribe_deepgram_e2e.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }   # pwsh only checks the LAST command's exit code
           python tests/test_transcribe_deepgram_e2e.py
 
-      - name: Size diagnostics (who pulls the optional packages)
+      - name: Who imports the excluded modules (diagnostic, remove before merge)
         continue-on-error: true
-        run: pip show hf-xet cryptography pywin32 | Select-String "^(Name|Required-by)"
+        run: |
+          python -X importtime -c "import wisprlite.app, wisprlite.mcp_shim, pypdf" 2> imports.txt
+          Select-String -Path imports.txt -Pattern "cryptography|win32ui|pythonwin" -Context 3,0 | Select-Object -First 6
 
       - name: Generate icon
         run: python assets/make_icon.py
@@ -78,6 +79,8 @@ jobs:
           --collect-all starlette
           --collect-all uvicorn
           --collect-all httpx
+          --exclude-module cryptography
+          --exclude-module win32ui
           launch.py
 
       # Size report, so every build shows the numbers a size cut is judged by.

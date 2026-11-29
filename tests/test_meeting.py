@@ -932,7 +932,8 @@ def test_a_checkpoint_before_any_audio_does_not_record_an_error():
 def test_a_crash_in_the_first_seconds_still_leaves_a_playable_file():
     """The header used to be patched by the first write. Keep that property:
     waiting for the 5s checkpoint would leave real PCM behind a 0-frame header."""
-    with tempfile.TemporaryDirectory() as tmp:
+    # The "crashed" writer stays open, and Windows can't delete an open file.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         recorder = MeetingRecorder(pathlib.Path(tmp))
         path = pathlib.Path(tmp) / "mic.wav"
         recorder._waves["mic"] = recorder._open_wave(path)
