@@ -19,6 +19,26 @@ from .openai_engine import _wav_bytes
 
 MAX_WAV_BYTES = 4_400_000
 MAX_PROMPT_CHARS = 800
+# The server takes one upload of at most 4.4 MB (~137 s of 16 kHz int16), so longer
+# dictation is cut into chunks at the quietest moment near each 120 s mark.
+SAMPLE_RATE = 16_000
+CHUNK_SAMPLES = 120 * SAMPLE_RATE
+SEARCH_SAMPLES = 10 * SAMPLE_RATE  # look for a pause in the last 10 s of each chunk
+FRAME = SAMPLE_RATE * 3 // 10      # 0.3 s frames
+
+
+def split_audio(audio: np.ndarray) -> list:
+    """Chunks of at most CHUNK_SAMPLES, each cut at the quietest 0.3 s frame near its end."""
+    chunks, start, n = [], 0, len(audio)
+    while n - start > CHUNK_SAMPLES:
+        lo = start + CHUNK_SAMPLES - SEARCH_SAMPLES
+        window = np.abs(audio[lo:start + CHUNK_SAMPLES].astype(np.float32))
+        frames = window[: len(window) // FRAME * FRAME].reshape(-1, FRAME).mean(axis=1)
+        cut = lo + int(np.argmin(frames)) * FRAME + FRAME // 2
+        chunks.append(audio[start:cut])
+        start = cut
+    chunks.append(audio[start:])
+    return chunks
 
 _ERRORS = {401: "Cloud licence not valid", 402: "Cloud monthly limit reached",
            413: "Clip too long for Cloud"}
@@ -31,7 +51,11 @@ class _CloudSession(Session):
     def finish(self, audio: np.ndarray) -> str:
         if audio is None or audio.size == 0:
             return ""
-        wav = _wav_bytes(audio)
+        # any chunk failing raises, so app._fallback still gets the whole clip
+        parts = [self._send(_wav_bytes(chunk)) for chunk in split_audio(audio)]
+        return " ".join(p for p in parts if p)
+
+    def _send(self, wav: bytes) -> str:
         if len(wav) > MAX_WAV_BYTES:
             raise RuntimeError("Clip too long for Cloud")
         key = cloud.load().get("key")

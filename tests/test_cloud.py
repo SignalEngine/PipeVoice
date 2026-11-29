@@ -101,12 +101,32 @@ def test_network_error_raises(monkeypatch, failure):
         transcribe()
 
 
-def test_oversize_wav_raises_without_http(monkeypatch):
+def test_long_dictation_is_split_into_chunks_and_joined(monkeypatch):
+    # 137.5 s used to raise "Clip too long" and drop to slow local Whisper
     licence()
-    sent = stub(monkeypatch)
-    with pytest.raises(RuntimeError, match="Clip too long for Cloud"):
-        transcribe(np.zeros(2_200_000, dtype=np.float32))
-    assert sent == []
+    sent = stub(monkeypatch, (200, {"text": "first half."}), (200, {"text": "second half."}))
+    assert transcribe(np.full(2_200_000, 0.1, dtype=np.float32)) == "first half. second half."
+    assert len(sent) == 2
+    assert all(len(r.data) <= cloud_engine.MAX_WAV_BYTES for r in sent)
+
+
+def test_split_cuts_at_the_pause_and_keeps_every_sample():
+    sr = cloud_engine.SAMPLE_RATE
+    audio = np.full(250 * sr, 0.5, dtype=np.float32)
+    audio[115 * sr:116 * sr] = 0.0  # a 1 s pause inside the first search window
+    chunks = cloud_engine.split_audio(audio)
+    assert len(chunks) == 3
+    assert sum(len(c) for c in chunks) == len(audio)
+    assert all(len(c) <= cloud_engine.CHUNK_SAMPLES for c in chunks)
+    assert 115 * sr <= len(chunks[0]) <= 116 * sr
+    assert len(cloud_engine.split_audio(np.zeros(1600, dtype=np.float32))) == 1
+
+
+def test_a_failed_chunk_raises_so_the_whole_clip_falls_back(monkeypatch):
+    licence()
+    stub(monkeypatch, (200, {"text": "ok"}), (503, {}))
+    with pytest.raises(RuntimeError, match="Cloud unavailable"):
+        transcribe(np.full(2_200_000, 0.1, dtype=np.float32))
 
 
 @pytest.mark.parametrize("failure", [(402, {}), (413, {}), (401, {}), (503, {}),
