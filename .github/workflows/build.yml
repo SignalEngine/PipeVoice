@@ -39,6 +39,20 @@ jobs:
           $env:PYINSTALLER_COMPILE_BOOTLOADER = "1"
           pip install --no-binary pyinstaller -c constraints.txt pyinstaller
 
+      # Behaviour tests on the real Windows deps. The Linux dev box can't import
+      # app.py (no numpy/sounddevice), so this is the only place the full suite runs.
+      - name: Run tests
+        continue-on-error: true   # BASELINE RUN ONLY: remove before merge
+        run: |
+          pip install -c constraints.txt pytest
+          python -m pytest tests/ -q -p no:cacheprovider -rf --ignore=tests/test_transcribe_deepgram_e2e.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }   # pwsh only checks the LAST command's exit code
+          python tests/test_transcribe_deepgram_e2e.py
+
+      - name: Size diagnostics (who pulls the optional packages)
+        continue-on-error: true
+        run: pip show hf-xet cryptography pywin32 | Select-String "^(Name|Required-by)"
+
       - name: Generate icon
         run: python assets/make_icon.py
 
@@ -65,6 +79,17 @@ jobs:
           --collect-all uvicorn
           --collect-all httpx
           launch.py
+
+      # Size report, so every build shows the numbers a size cut is judged by.
+      - name: Size report
+        shell: pwsh
+        run: |
+          $d = "dist/Pipevoice/_internal"
+          $all = (Get-ChildItem dist/Pipevoice -Recurse -File | Measure-Object Length -Sum).Sum
+          Write-Host ("install size: {0:N1} MB" -f ($all/1MB))
+          Get-ChildItem $d | ForEach-Object {
+            [pscustomobject]@{ N = $_.Name; B = $(if ($_.PSIsContainer) { (Get-ChildItem $_.FullName -Recurse -File | Measure-Object Length -Sum).Sum } else { $_.Length }) }
+          } | Sort-Object B -Descending | Select-Object -First 15 | ForEach-Object { Write-Host ("{0,8:N1} MB  {1}" -f ($_.B/1MB), $_.N) }
 
       # The build being green says nothing about the app running. v2.40.1
       # shipped a --mcp that died on `import pydantic_settings` the moment an
@@ -162,6 +187,10 @@ jobs:
         run: |
           $h = (Get-FileHash installer/Output/Pipevoice-Setup.exe -Algorithm SHA256).Hash.ToLower()
           [System.IO.File]::WriteAllText("installer/Output/Pipevoice-Setup.exe.sha256", $h)
+
+      - name: Installer size
+        run: |
+          Write-Host ("installer size: {0:N2} MB" -f ((Get-Item installer/Output/Pipevoice-Setup.exe).Length/1MB))
 
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4
