@@ -36,8 +36,10 @@ ACTIVATION_LIMIT_S = 30
 TOO_SLOW = "Still trying to reach the licence server. Wait here, or use Free mode for now."
 
 CANCEL_LINK = "Cancel or see next charge ↗"
-TRIAL_WARNING = ("Using Free mode does not cancel a Cloud trial you started. To cancel: "
-                 "Open my Polar account ↗ → your subscription → Cancel, before day 7.")
+NEW_TITLE = "New: PipeVoice Cloud"
+NEW_SUB = "Better accuracy with nothing to set up. Or keep using PipeVoice as you do now."
+KEEP_SETUP = "Keep my current setup"
+TRIAL_WARNING = "Free mode does not cancel your Cloud trial. Cancel it here before day 7 ↗"
 
 
 def _pretty(combo: str) -> str:
@@ -66,21 +68,14 @@ def ready_lines(cfg, choice: str, trial_started: bool = False) -> list[str]:
     key = _pretty(cfg.hotkey)
     how = (f"Press {key}, speak, then press {key} again." if cfg.mode == "toggle"
            else f"Hold {key}, speak, then let go.")
-    lines = ["After you press Done, click in any text box (Word, Gmail, anywhere). "
-             f"{how} Your words appear where the cursor is."]
-    mic = ("check Windows Settings → Privacy & security → Microphone, "
-           "and that PipeVoice is allowed.")
+    lines = [f"Click in any text box. {how}"]
     if choice == "local":
-        lines += ["Right after you press Done, PipeVoice downloads its speech model "
-                  "(about 150 MB) in the background. Your first dictation may wait for it, "
-                  "a minute or two.",
-                  "After the download, if no words appear: " + mic]
-    else:
-        lines.append("If no words appear: " + mic)
-    lines.append("When PipeVoice is running, it lives in the tray by the clock "
-                 "(click ^ if you can't see it). Right-click it for Settings.")
+        lines.append("The first time, PipeVoice downloads its speech model (150 MB, "
+                     "a minute or two).")
+    lines += ["No words? Allow the microphone in Windows Settings → Privacy & security.",
+              "PipeVoice lives in the tray by the clock. Right-click it for Settings."]
     if choice == "cloud":
-        lines += [CANCEL_LINK, "Choose your subscription, then Cancel."]
+        lines.append(CANCEL_LINK)
     elif trial_started:
         lines.append(TRIAL_WARNING)
     return lines
@@ -89,9 +84,9 @@ def ready_lines(cfg, choice: str, trial_started: bool = False) -> list[str]:
 def done_hint(cfg) -> str:
     """The line next to Done."""
     key = _pretty(cfg.hotkey)
-    how = (f"press {key}, speak, then press {key} again." if cfg.mode == "toggle"
-           else f"and hold {key} while you speak.")
-    return "Now open Word (or any app), click where you want to type, " + how
+    how = (f"press {key}, speak, press {key} again." if cfg.mode == "toggle"
+           else f"hold {key} and speak.")
+    return "Try it in any app: " + how
 
 
 def _activate_in_background(key: str, answers: list) -> None:
@@ -111,17 +106,18 @@ def _free_tk_here(show):
     """Collect the closed window's Tk objects on this thread. Left as garbage, a
     later background thread could collect them, and Tcl then aborts the process."""
     @functools.wraps(show)
-    def wrapper() -> bool:
+    def wrapper(*args, **kwargs) -> bool:
         try:
-            return show()
+            return show(*args, **kwargs)
         finally:
             gc.collect()
     return wrapper
 
 
 @_free_tk_here
-def show_welcome() -> bool:
-    """Display the welcome/tutorial. Returns True to continue to Settings."""
+def show_welcome(existing: bool = False) -> bool:
+    """Display the welcome/tutorial. Returns True to continue to Settings.
+    existing: shown once to someone who updated (announces Cloud; "later" keeps their setup)."""
     try:
         import tkinter as tk
     except Exception:
@@ -178,10 +174,11 @@ def show_welcome() -> bool:
     # --- header ---
     from . import branding
     branding.lockup_label(wrap, BG).pack(anchor="w", pady=(0, 6))
-    tk.Label(wrap, text="Talk faster than you type.", bg=BG, fg=FG,
+    title, sub = ((NEW_TITLE, NEW_SUB) if existing else
+                  ("Talk faster than you type.", "Voice typing for Windows. Your words land in any app."))
+    tk.Label(wrap, text=title, bg=BG, fg=FG,
              font=("Segoe UI", 13)).pack(anchor="w", pady=(2, 0))
-    tk.Label(wrap, text="Push-to-talk voice typing for Windows — your words land in any app.",
-             bg=BG, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w", pady=(3, 6))
+    tk.Label(wrap, text=sub, bg=BG, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w", pady=(3, 6))
 
     # Everything below here is swapped for the READY step after a choice.
     cards = tk.Frame(wrap, bg=BG)
@@ -257,9 +254,8 @@ def show_welcome() -> bool:
 
     # --- PipeVoice Cloud ---
     box = card("PipeVoice Cloud", "EASIEST · 7 DAYS FREE", GOOD,
-               "Best accuracy, nothing to set up. Card needed; nothing is charged for "
-               "7 days. Then £3/month or £25/year. Cancel any time before day 7 and you "
-               "pay nothing. Your audio goes to our server to be turned into text.")
+               "Best accuracy, no setup. Free for 7 days, then £3/month or £25/year. "
+               "Cancel any time. Audio is turned into text on our server.")
 
     def start_trial():
         trial["started"] = True
@@ -269,13 +265,13 @@ def show_welcome() -> bool:
             pass
         webbrowser.open(cloud.CHECKOUT_URL)
 
-    button(box, "Start free week ↗", start_trial, primary=True).pack(anchor="w", pady=(8, 4))
-    text(box, "Keep this window open. After checkout, the page you land on has a "
-              "'Get my licence key' button: it opens your Polar account with the key. "
-              "Copy it, paste it below and press Activate.", fg=FG)
-    link(box, "Can't find your key? Open my Polar account ↗", portal)
-    text(box, "Closed this window? Right-click the PipeVoice icon by the clock → "
-              "Settings → PipeVoice Cloud.", pady=(3, 0))
+    if cloud.has_licence():  # already a subscriber: nothing to buy or paste
+        text(box, "Cloud is already active on this PC.", fg=GOOD, pady=(8, 0))
+        button(box, "Use Cloud", lambda: choose("cloud"), primary=True).pack(anchor="w", pady=(8, 0))
+    else:
+        button(box, "Start free week ↗", start_trial, primary=True).pack(anchor="w", pady=(8, 4))
+        text(box, "After checkout, copy your licence key and paste it here.", fg=FG)
+        link(box, "Can't find your key? ↗", portal)
     key_row = tk.Frame(box, bg=CARD)
     key_row.pack(anchor="w", fill="x", pady=(8, 0))
     tk.Label(key_row, text="Licence key", bg=CARD, fg=FG,
@@ -337,8 +333,7 @@ def show_welcome() -> bool:
 
     # --- Free local mode ---
     box = card("Free local mode", "FREE · NO ACCOUNT", MUTED,
-               "Free forever. Your voice is turned into text on this PC and never leaves "
-               "it. Less accurate than Cloud on fast speech.")
+               "Free forever. Your voice never leaves this PC. Less accurate on fast speech.")
     free_btn = button(box, "Use free mode", lambda: choose("local"))
     free_btn.pack(anchor="w", pady=(8, 0))
 
@@ -350,9 +345,6 @@ def show_welcome() -> bool:
         root.destroy()
 
     link(cards, "Advanced setup (for technical users) →", go, fg=MUTED)
-    tk.Label(cards, text="You can change any of this anytime in Settings → the Guide tab "
-                         "walks you through it.",
-             bg=BG, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w", pady=(8, 0))
 
     # --- buttons ---
     btns = tk.Frame(wrap, bg=BG)
@@ -375,7 +367,7 @@ def show_welcome() -> bool:
 
     root.protocol("WM_DELETE_WINDOW", dismissed)
 
-    later_btn = tk.Button(btns, text="I'll set up later", command=later, bg=CARD, fg=FG,
+    later_btn = tk.Button(btns, text=KEEP_SETUP if existing else "I'll set up later", command=later, bg=CARD, fg=FG,
                           activebackground="#262a3a", activeforeground=FG, relief="flat",
                           padx=16, pady=8, font=("Segoe UI", 9))
     later_btn.pack(side="left")
