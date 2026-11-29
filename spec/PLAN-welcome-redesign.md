@@ -37,6 +37,10 @@ Mock (720×600 window, colours from the site):
 - Updater whose `cfg.engine` is already `local`: the Free card's button reads "Keep Free mode" (same action `choose("local")`; it changes no other setting — assert in a test that only `engine` can change).
 - Updater whose engine is cloud-with-licence: see the Cloud-active card in T1.
 - READY first line names the mode: "You're on PipeVoice Cloud." / "You're on Free mode." (add to `ready_lines` as line 1, before the hotkey line). Done closes to the tray; Settings opens ONLY from "Advanced setup".
+- The welcome window opens in front with focus and a taskbar entry: `root.lift()`, `root.focus_force()`, topmost for the first 2 s then off (`root.after(2000, ...)`). Check `-toolwindow` is not set.
+- Under "Start free week" (no licence): caption "Opens checkout in your browser. Keep this window open."
+- READY for Cloud, when the trial was started in this window: add "Your free week ends on <date, e.g. 6 December>. Nothing is charged before then." (date = today + 7 days, `f"{d.day} {d:%B}"`), before the cancel link.
+- Returning later after sign-up: the Settings top button (T3b) and the tray item open the Settings tab with the Cloud card; next to the licence box add the line "Already signed up? Paste your key here." The TRAY item "Get PipeVoice Cloud…" opens Settings on that tab (it does NOT open checkout directly); the Settings top button opens checkout AND switches to that tab.
 - Activation status lines stay exactly as today (they are already specific: "Activating…", the server's message, TOO_SLOW, "Or use Free mode for now").
 
 ## T2. Show once to updating users (`app.py`)
@@ -50,7 +54,7 @@ Mock (720×600 window, colours from the site):
 
 ## T3b. "Get Cloud" always reachable (James, 29 Nov: "Top of Settings + tray")
 - Settings window (`settings.py` ~655, the custom `tabbar`): a small filled-accent button "Get Cloud · 7 days free" packed `side="right"` in the tab bar. Opens `cloud.CHECKOUT_URL`, then shows the Settings tab (where the licence box is). Not shown when `cloud.has_licence()`; after activate/remove in the Cloud card, show/hide it again (reuse the place the existing "Get Cloud ↗" button re-checks).
-- Tray menu (`tray.py` ~68-102): an item "Get PipeVoice Cloud…" just above "About / What's new…". Opens `cloud.CHECKOUT_URL`. Hidden when `cloud.has_licence()` (pystray `visible=` callable, so it updates without restart).
+- Tray menu (`tray.py` ~68-102): an item "Get PipeVoice Cloud…" just above "About / What's new…". Opens Settings on the tab with the Cloud card (see T1b). Hidden when `cloud.has_licence()` (pystray `visible=` callable, so it updates without restart).
 - Tests: the visibility rule as a pure function or via monkeypatched `has_licence`, both surfaces.
 
 ## T4. Tests (`tests/test_cloud_flow.py`)
