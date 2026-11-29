@@ -55,7 +55,7 @@ function StopPv {
 Say ""
 Say "Start-up (click to port 49517 listening), $Runs runs:"
 StopPv
-$ms = @()
+$ms = @(); $run1 = $null
 for ($i = 1; $i -le $Runs; $i++) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     Start-Process $Exe -WorkingDirectory $dir
@@ -64,13 +64,17 @@ for ($i = 1; $i -le $Runs; $i++) {
         Start-Sleep -Milliseconds 20
     }
     $sw.Stop()
-    if ($sw.Elapsed.TotalSeconds -le 60) { $ms += [int]$sw.ElapsedMilliseconds; Say "  run $i : $([int]$sw.ElapsedMilliseconds) ms" }
+    if ($sw.Elapsed.TotalSeconds -le 60) {
+        $ms += [int]$sw.ElapsedMilliseconds; Say "  run $i : $([int]$sw.ElapsedMilliseconds) ms"
+        if ($i -eq 1) { $run1 = [int]$sw.ElapsedMilliseconds }
+    }
     StopPv
 }
 if ($ms.Count) {
     $sorted = $ms | Sort-Object
     $median = $sorted[[int][math]::Floor(($sorted.Count-1)/2)]
-    Say ("  first run {0} ms (closest to a cold start; a true cold start needs a reboot), median {1} ms, fastest {2} ms" -f $ms[0], $median, $sorted[0])
+    $first = $(if ($run1) { "$run1 ms" } else { "timed out" })
+    Say ("  first run {0} (closest to a cold start; a true cold start needs a reboot), median {1} ms, fastest {2} ms" -f $first, $median, $sorted[0])
     $verdict = $(if ($median -le $MaxMs) { "PASS" } else { "FAIL" })
     Say "  start-up check: $verdict (median $median ms, limit $MaxMs ms)"
 } else { $verdict = "FAIL"; Say "  start-up check: FAIL (no run reached ready)" }
@@ -103,7 +107,8 @@ if ($Imports) {
     else {
         Say ("import wisprlite.app (from source, warm .pyc): {0:N0} ms" -f ($total/1000))
         Say "Slowest third-party packages (cumulative, includes what they import):"
-        $rows | Where-Object { $_.Name -notmatch '\.' -and $_.Name -ne "wisprlite" } | Sort-Object Us -Descending |
+        $stdlib = & $py -c "import sys;print('\n'.join(sys.stdlib_module_names))"
+        $rows | Where-Object { $_.Name -notmatch '\.' -and $_.Name -ne "wisprlite" -and $stdlib -notcontains $_.Name.TrimStart('_') -and $stdlib -notcontains $_.Name } | Sort-Object Us -Descending |
             Select-Object -First 8 | ForEach-Object { Say ("  {0,7:N0} ms  {1}" -f ($_.Us/1000), $_.Name) }
         Say "Slowest Pipevoice modules imported by app.py:"
         $rows | Where-Object { $_.Name -like "wisprlite.*" -and $_.Name -ne "wisprlite.app" -and $_.Depth -le 2 } | Sort-Object Us -Descending |

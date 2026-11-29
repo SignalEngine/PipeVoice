@@ -40,6 +40,31 @@ def _stub_engine():
     return calls
 
 
+_MISSING = object()
+
+
+def setup_function(_):
+    import wisprlite.engines
+    global _saved
+    _saved = (sys.modules.get("wisprlite.engines.transcribe", _MISSING),
+              getattr(wisprlite.engines, "transcribe", _MISSING))
+
+
+def teardown_function(_):
+    """Put the real engines.transcribe back so later test files don't get the stub."""
+    import wisprlite.engines
+    mod, attr = _saved
+    if mod is _MISSING:
+        sys.modules.pop("wisprlite.engines.transcribe", None)
+    else:
+        sys.modules["wisprlite.engines.transcribe"] = mod
+    if attr is _MISSING:
+        if hasattr(wisprlite.engines, "transcribe"):
+            del wisprlite.engines.transcribe
+    else:
+        wisprlite.engines.transcribe = attr
+
+
 class Cfg:
     def __init__(self, transcribe_model_size="", local_model_size="base.en", language="",
                  deepgram_model="nova-3", local_device="", local_compute_type=""):
