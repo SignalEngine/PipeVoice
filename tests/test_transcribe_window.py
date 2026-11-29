@@ -33,7 +33,36 @@ def _stub_engine():
     mod.transcribe_file = transcribe_file
     mod.transcribe_file_deepgram = transcribe_file_deepgram
     sys.modules["wisprlite.engines.transcribe"] = mod
+    # `from .engines import transcribe` reads the package attribute first, so a real
+    # module imported by an earlier test would win over sys.modules alone.
+    import wisprlite.engines
+    wisprlite.engines.transcribe = mod
     return calls
+
+
+_MISSING = object()
+
+
+def setup_function(_):
+    import wisprlite.engines
+    global _saved
+    _saved = (sys.modules.get("wisprlite.engines.transcribe", _MISSING),
+              getattr(wisprlite.engines, "transcribe", _MISSING))
+
+
+def teardown_function(_):
+    """Put the real engines.transcribe back so later test files don't get the stub."""
+    import wisprlite.engines
+    mod, attr = _saved
+    if mod is _MISSING:
+        sys.modules.pop("wisprlite.engines.transcribe", None)
+    else:
+        sys.modules["wisprlite.engines.transcribe"] = mod
+    if attr is _MISSING:
+        if hasattr(wisprlite.engines, "transcribe"):
+            del wisprlite.engines.transcribe
+    else:
+        wisprlite.engines.transcribe = attr
 
 
 class Cfg:

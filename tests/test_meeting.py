@@ -943,6 +943,7 @@ def test_a_crash_in_the_first_seconds_still_leaves_a_playable_file():
 
         with wave.open(str(path), "rb") as audio:
             assert audio.getnframes() == 800
+        recorder._close_waves()  # Windows can't delete the temp dir while the WAV is open
 
 
 def test_a_stalled_writer_is_not_drained_underneath():

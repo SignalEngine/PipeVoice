@@ -64,3 +64,10 @@ stable. That is what v2.32.1 did.
   windows **with meeting fixtures present**. A window built with no data
   exercises almost nothing, which is exactly how the v2.32.0 crash got through.
 - A cross-lineage review of the diff (`review-gate <path> claude`).
+
+## Before promoting a prerelease to stable
+
+- On a Windows PC with the prerelease installed:
+  `powershell -ExecutionPolicy Bypass -File tools\measure_startup.ps1`.
+  It exits 1 when the median start-up is over 1000 ms (baseline 517 ms on
+  v2.52.0, 2026-11-29). CI prints the install and installer size on every build.
