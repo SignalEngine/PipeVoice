@@ -48,12 +48,6 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }   # pwsh only checks the LAST command's exit code
           python tests/test_transcribe_deepgram_e2e.py
 
-      - name: Who imports the excluded modules (diagnostic, remove before merge)
-        continue-on-error: true
-        run: |
-          python -X importtime -c "import wisprlite.app, wisprlite.mcp_shim, pypdf" 2> imports.txt
-          Select-String -Path imports.txt -Pattern "cryptography|win32ui|pythonwin" -Context 3,0 | Select-Object -First 6
-
       - name: Generate icon
         run: python assets/make_icon.py
 
@@ -79,7 +73,7 @@ jobs:
           --collect-all starlette
           --collect-all uvicorn
           --collect-all httpx
-          --exclude-module cryptography
+          # win32ui drags in mfc140u.dll (5.3 MB); nothing at runtime imports it (checked 2026-11-29).
           --exclude-module win32ui
           launch.py
 

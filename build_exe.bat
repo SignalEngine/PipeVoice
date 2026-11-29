@@ -28,6 +28,7 @@ pyinstaller --noconfirm --clean --noconsole --onedir --noupx --name Pipevoice ^
     --collect-all starlette ^
     --collect-all uvicorn ^
     --collect-all httpx ^
+    --exclude-module win32ui ^
     launch.py
 echo.
 echo Done. See dist\Pipevoice\Pipevoice.exe
