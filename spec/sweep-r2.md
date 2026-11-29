@@ -1,5 +1,8 @@
 # Surface sweep
 
+## Asynchronous completion changes a newer, explicit user choice
+Checked every async writer of the engine choice (table below). welcome.py worker now saves only the licence; Settings applies via root.after while its window is open. No other thread writes config.
+
 Terms: `engine = "cloud"`, `apply_choice`, `cloud.activate`, `threading.Thread`
 
 ## Flags
