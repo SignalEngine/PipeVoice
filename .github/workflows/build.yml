@@ -51,6 +51,7 @@ jobs:
       - name: Generate icon
         run: python assets/make_icon.py
 
+      # --exclude-module win32ui: it drags in mfc140u.dll (5.3 MB); nothing at runtime imports it (checked 2026-11-29).
       - name: Build Pipevoice.exe
         run: >
           pyinstaller --noconfirm --clean --noconsole --onedir --noupx --name Pipevoice
@@ -73,7 +74,6 @@ jobs:
           --collect-all starlette
           --collect-all uvicorn
           --collect-all httpx
-          # win32ui drags in mfc140u.dll (5.3 MB); nothing at runtime imports it (checked 2026-11-29).
           --exclude-module win32ui
           launch.py
 
