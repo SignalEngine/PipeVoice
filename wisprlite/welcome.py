@@ -60,8 +60,8 @@ LAST_LINE = "Press Done, then use your hotkey. Dictation starts when this window
 UNFINISHED_TOAST = ("To finish Cloud: right-click PipeVoice → Get PipeVoice Cloud… "
                     "and paste your key.")
 
-# True after show_welcome() when Keep/X closed a window with a trial started and no
-# licence yet: App.run then shows UNFINISHED_TOAST.
+# True after show_welcome() when Keep/X/Advanced closed a window with a trial started
+# and no licence yet: App.run then shows UNFINISHED_TOAST.
 unfinished_signup = False
 
 
@@ -163,7 +163,6 @@ def show_welcome(existing: bool = False) -> bool:
     except Exception:
         pass  # an unwritable config must not hide the welcome window
 
-    theme.enable_dpi_awareness()
     root = tk.Tk()
     theme.init(root)
     px, font = theme.px, theme.font
@@ -337,20 +336,28 @@ def show_welcome(existing: bool = False) -> bool:
         except Exception:
             pass
         webbrowser.open(cloud.CHECKOUT_URL)
-        header.grid_remove()  # makes room: the open key box must fit a 720 px screen
+        open_key_box()
+
+    def open_key_box():
+        have_key.pack_forget()  # done its job, and the open box must fit a 720 px screen
+        header.grid_remove()
         cards.grid_configure(pady=(px(KEY_BOX_TOP), 0))
         key_box.pack(fill="x", pady=px((INNER, 0)))
         fit()
 
-    key_box = tk.Frame(bottom, bg=CARD)  # packed by start_trial
+    key_box = tk.Frame(bottom, bg=CARD)  # packed by open_key_box
+    have_key = tk.Label(bottom)  # replaced by the link when there is no licence
     if licensed:
         say(bottom, "Cloud is already active on this PC.", fg=GOOD, gap=0)
-        button(bottom, "Keep using Cloud", lambda: choose("cloud"),
+        button(bottom, "Keep using Cloud" if cfg.engine == "cloud" else "Use Cloud",
+               lambda: choose("cloud"),
                primary=True).holder.pack(fill="x", pady=px((INNER, 0)))
     else:
         button(bottom, "Start free week", start_trial, primary=True).holder.pack(fill="x")
         say(bottom, "Opens checkout in your browser. Keep this window open.",
             fg=MUTED, role="caption", gap=4)
+        have_key = link(bottom, "I already have a licence key", lambda: open_key_box(),
+                        role="caption", wrap_at=CARD_WRAP, pady=px((4, 0)))
     say(key_box, "After checkout, press 'Get my licence key' on the page you land on. "
                  "Copy the key, come back here, paste it and press Activate.",
         fg=FG, role="caption", gap=0)
@@ -432,8 +439,7 @@ def show_welcome(existing: bool = False) -> bool:
         if activating["now"]:
             status.config(text="Activating… please wait")
             return
-        result["go"] = True
-        root.destroy()
+        leave(True)
 
     def leave(go_to_settings):
         global unfinished_signup

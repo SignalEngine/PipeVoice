@@ -36,6 +36,13 @@ def _path():
     return config.config_dir() / "cloud.json"
 
 
+def mtime() -> float | None:
+    try:
+        return _path().stat().st_mtime
+    except OSError:
+        return None
+
+
 def load() -> dict:
     try:
         data = json.loads(_path().read_text(encoding="utf-8"))

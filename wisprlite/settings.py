@@ -1608,6 +1608,8 @@ def main(first_run: bool = False) -> None:
     c = card("PipeVoice Cloud", "Dictation with one licence key instead of your own API keys. "
              "7 days free (card needed), then £3/month or £25/year.")
     cloud_key_var = tk.StringVar()
+    tk.Label(c, text="Already signed up? Paste your key here.", bg=CARD, fg=MUTED,
+             font=theme.font("caption")).pack(anchor="w", padx=px(18), pady=px((12, 0)))
     _cr = row(c, "Licence key", "Activating uses one of the 3 PCs on your key.")
     entry(_cr, cloud_key_var, width=26, show="•")
     cloud_activate_btn = ttk.Button(_cr, text="Activate")
@@ -1623,8 +1625,6 @@ def main(first_run: bool = False) -> None:
         link.bind("<Button-1>", lambda e: webbrowser.open(cloud.PORTAL_URL))
         return link
 
-    tk.Label(c, text="Already signed up? Paste your key here.", bg=CARD, fg=MUTED,
-             font=theme.font("caption")).pack(anchor="w", padx=px(18), pady=px((0, 4)))
     _portal_link("Where's my key? Open my Polar account ↗").pack(
         anchor="w", padx=px(18), pady=px((0, 4)))
     cloud_cancel_link = _portal_link("Cancel or see next charge ↗")
