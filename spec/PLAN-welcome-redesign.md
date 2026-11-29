@@ -39,6 +39,11 @@ Mock (720×600 window, colours from the site):
 ## T3. Remove the founder popup
 - Delete `wisprlite/cloud_offer.py` and its tests. Remove `cloud_offer_shown` from Config only if nothing else reads it (old config.json files with the key must still load — check `Config.load` ignores unknown keys; if not, keep the field). Remove `cloud.FOUNDER_URL` and its test lines if nothing else uses it.
 
+## T3b. "Get Cloud" always reachable (James, 29 Nov: "Top of Settings + tray")
+- Settings window (`settings.py` ~655, the custom `tabbar`): a small filled-accent button "Get Cloud · 7 days free" packed `side="right"` in the tab bar. Opens `cloud.CHECKOUT_URL`, then shows the Settings tab (where the licence box is). Not shown when `cloud.has_licence()`; after activate/remove in the Cloud card, show/hide it again (reuse the place the existing "Get Cloud ↗" button re-checks).
+- Tray menu (`tray.py` ~68-102): an item "Get PipeVoice Cloud…" just above "About / What's new…". Opens `cloud.CHECKOUT_URL`. Hidden when `cloud.has_licence()` (pystray `visible=` callable, so it updates without restart).
+- Tests: the visibility rule as a pure function or via monkeypatched `has_licence`, both surfaces.
+
 ## T4. Tests (`tests/test_cloud_flow.py`)
 - Update copy assertions to the new text.
 - New: `existing=True` → X on cards returns False; new install → X returns True (today's test).
