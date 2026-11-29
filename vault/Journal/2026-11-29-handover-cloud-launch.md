@@ -38,6 +38,10 @@ So: **Cloud works but is not sellable yet.** Nobody can find it or buy it from t
 4. **Ship 2.52.0+ as stable** after step 1 passes, so all users get Cloud.
 5. **Later:** code signing (removes the SmartScreen warning; Azure Trusted Signing ~$10/month, unchecked); Mac version only if the OS numbers justify it.
 
+## Found 29 Nov: refund does not end access
+
+James refunded his test order: the order shows `refunded` (250 of 300 pence; why not 300 is unchecked), but the subscription stays **active** (renews 29 Dec) and the key stays **granted**. Fix in the flow build: on Polar `order.refunded` (and/or `subscription.canceled` with immediate revoke), revoke the subscription/key and clear the licence cache; add the event to the production webhook.
+
 ## Money (estimates)
 
 Net per monthly payer ≈ £2.05–2.40 (Polar ~£0.62, Groq ≤ £0.32 at the full cap). VAT inclusion unchecked. 3% of ~600 users ≈ £40/month; 10% ≈ £130/month.
