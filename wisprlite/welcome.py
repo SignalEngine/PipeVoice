@@ -93,10 +93,14 @@ def done_hint(cfg) -> str:
 def _activate_in_background(key: str, answers: list) -> None:
     """Worker thread. It must hold no Tk object: if this thread drops the last
     reference to a closed window, Tcl aborts the whole process."""
-    ok, message = cloud.activate(key)
+    try:
+        ok, message = cloud.activate(key)
+    except Exception as exc:  # always answer: the window's exits wait for this
+        log.warning("cloud activation crashed: %s", type(exc).__name__)
+        ok, message = False, "Activation failed. Try again later"
     if ok:
-        # Saved here, not by the window, which may be closed by now. A fresh load
-        # keeps whatever was saved while we waited.
+        # Saved here, not by the window, which can still be closed by now (the
+        # Advanced link). A fresh load keeps whatever was saved while we waited.
         try:
             disk = apply_choice(config.Config.load(), "cloud")
             disk.welcome_v2_seen = True
@@ -186,6 +190,7 @@ def show_welcome() -> bool:
     cards = tk.Frame(wrap, bg=BG)
     cards.pack(fill="x")
     trial = {"started": False}
+    activating = {"now": False}  # "later" and X wait: a later save would undo Cloud
 
     def text(parent, value, fg=MUTED, size=9, **pack):
         label = tk.Label(parent, text=value, bg=parent.cget("bg"), fg=fg, justify="left",
@@ -287,9 +292,11 @@ def show_welcome() -> bool:
     free_instead.bind("<Button-1>", lambda e: choose("local"))
 
     def activated(ok, message):
+        activating["now"] = False
         if ok:
             choose("cloud")
             return
+        later_btn.config(state="normal")
         activate_btn.config(state="normal")
         free_btn.config(state="normal")
         status.config(text=message)
@@ -297,6 +304,8 @@ def show_welcome() -> bool:
 
     def activate():
         key = key_entry.get()
+        activating["now"] = True
+        later_btn.config(state="disabled")
         activate_btn.config(state="disabled")
         free_btn.config(state="disabled")  # one choice at a time
         free_instead.pack_forget()
@@ -341,6 +350,9 @@ def show_welcome() -> bool:
         root.destroy()
 
     def dismissed():
+        if activating["now"]:
+            status.config(text="Activating… please wait")
+            return
         # Closing the window is NOT a choice to skip setup. Treating it as one
         # dropped a brand-new user straight to the tray with nothing on screen.
         result["go"] = True
@@ -348,9 +360,10 @@ def show_welcome() -> bool:
 
     root.protocol("WM_DELETE_WINDOW", dismissed)
 
-    tk.Button(btns, text="I'll set up later", command=later, bg=CARD, fg=FG,
-              activebackground="#262a3a", activeforeground=FG, relief="flat",
-              padx=16, pady=8, font=("Segoe UI", 9)).pack(side="left")
+    later_btn = tk.Button(btns, text="I'll set up later", command=later, bg=CARD, fg=FG,
+                          activebackground="#262a3a", activeforeground=FG, relief="flat",
+                          padx=16, pady=8, font=("Segoe UI", 9))
+    later_btn.pack(side="left")
 
     root.update_idletasks()
     fit()

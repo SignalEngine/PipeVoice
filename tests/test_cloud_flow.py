@@ -337,9 +337,7 @@ def test_start_free_week_lets_the_browser_come_to_the_front(monkeypatch):
     assert events == [("topmost", True), ("topmost", False), ("open", cloud.CHECKOUT_URL)]
 
 
-@pytest.mark.parametrize("leave", ["later", "close"])
-def test_activation_that_succeeds_after_the_window_closed_still_turns_cloud_on(
-        monkeypatch, leave):
+def test_activation_that_succeeds_after_the_window_closed_still_turns_cloud_on(monkeypatch):
     import threading
     import time
 
@@ -353,10 +351,7 @@ def test_activation_that_succeeds_after_the_window_closed_still_turns_cloud_on(
 
     def script(ui):
         ui.activate("PV-GOOD")
-        if leave == "later":
-            ui.click("I'll set up later")
-        else:
-            ui.root.tk.call(ui.root.protocol("WM_DELETE_WINDOW"))
+        ui.root.destroy()
 
     drive(monkeypatch, script)
     # something else saved while the licence server was still answering
@@ -446,7 +441,7 @@ def user(root, n=0):
     root.update()
     buttons = {w.cget("text"): w for w in walk(root) if isinstance(w, tk.Button)}
     buttons["Activate"].invoke()
-    buttons["I'll set up later"].invoke()
+    root.destroy()
 
 tk.Misc.mainloop = user
 welcome.show_welcome()
@@ -473,3 +468,61 @@ def test_closing_the_welcome_mid_activation_does_not_abort_the_app(tmp_path):
         capture_output=True, text=True, timeout=60,
         env={**os.environ, "APPDATA": str(tmp_path)})
     assert (done.returncode, done.stdout.strip()) == (0, "survived"), done.stderr[-800:]
+
+
+# --- no leaving while the licence server is answering -----------------------
+
+def close_window(ui):
+    ui.root.tk.call(ui.root.protocol("WM_DELETE_WINDOW"))
+
+
+@pytest.mark.parametrize("leave, opens_settings", [("later", False), ("close", True)])
+@pytest.mark.parametrize("works", [True, False])
+def test_later_and_x_wait_for_the_activation(monkeypatch, works, leave, opens_settings):
+    import threading
+
+    release = threading.Event()
+    answer = (True, "Active on this PC") if works else (False, "Key not found")
+    monkeypatch.setattr(cloud, "activate", lambda key: (release.wait(5), answer)[1])
+
+    def script(ui):
+        ui.activate("PV-KEY")
+        later = ui.find("I'll set up later")
+        assert str(later.cget("state")) == "disabled"
+        later.invoke()
+        assert ui.root.winfo_exists() and "I'll set up later" in ui.texts()
+        close_window(ui)
+        assert ui.root.winfo_exists() and "Activating… please wait" in ui.texts()
+        release.set()
+        ui.wait_for("You're ready." if works else "Key not found")
+        if works:
+            # the READY view has no "later"; Done and X are its exits
+            if leave == "later":
+                ui.click("Done")
+            else:
+                close_window(ui)
+        else:
+            assert str(ui.find("I'll set up later").cget("state")) == "normal"
+            if leave == "later":
+                ui.click("I'll set up later")
+            else:
+                close_window(ui)
+        with pytest.raises(Exception):  # the window really went
+            ui.root.winfo_children()[0].winfo_ismapped()
+
+    assert drive(monkeypatch, script) is opens_settings
+
+
+def test_a_crashing_activation_never_traps_the_user(monkeypatch):
+    def crash(key):
+        raise OSError("disk full")  # e.g. cloud.json could not be written
+
+    monkeypatch.setattr(cloud, "activate", crash)
+
+    def script(ui):
+        ui.activate("PV-KEY")
+        ui.wait_for("Activation failed. Try again later")
+        assert str(ui.find("I'll set up later").cget("state")) == "normal"
+        ui.click("I'll set up later")
+
+    assert drive(monkeypatch, script) is False
