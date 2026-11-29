@@ -20,6 +20,15 @@ from .typer import apply_replacements, copy_clipboard, type_text
 
 log = logging.getLogger("wisprlite")
 
+_WELCOMED = False  # main() showed the update welcome: no About, no nudge this launch
+
+
+def _after_update(welcomed: bool, pending: bool, changed: bool) -> str | None:
+    """What a launch opens after an update: "about", "toast" or nothing."""
+    if pending and not welcomed:
+        return "about"
+    return "toast" if pending or changed else None
+
 try:
     import winsound  # Windows audio cues
 except Exception:
@@ -2320,10 +2329,9 @@ class App:
 
         # One-time, dismissible "star us on GitHub" nudge (counts launches, shows once).
         try:
-            from . import star_prompt
-            if not star_prompt.maybe_show(self.cfg):  # one nudge per launch
-                from . import cloud_offer
-                cloud_offer.maybe_show(self.cfg, lambda: self.open_settings(tab="Settings"))
+            if not _WELCOMED:  # one window per launch
+                from . import star_prompt
+                star_prompt.maybe_show(self.cfg)
         except Exception:
             pass
 
@@ -2354,16 +2362,27 @@ class App:
         # Gated on the marker, not on the version alone: a hand reinstall or a
         # restored backup also changes the version, and a tray app that starts
         # at boot must not open a window uninvited.
+        changed = bool(self.cfg.last_version and self.cfg.last_version != _ver)
+        updated = f"Updated to Pipevoice {_ver}. Tray menu, About, to see what's new."
         try:
             from . import updater as _upd
-            if _upd.take_pending(_ver):
+            # take_pending always runs: it consumes the marker.
+            action = _after_update(_WELCOMED, _upd.take_pending(_ver), changed)
+            if action == "about":
                 self.open_settings(tab="About")
-            elif self.cfg.last_version and self.cfg.last_version != _ver:
-                self._notify(f"Updated to Pipevoice {_ver}. Tray menu, About, to see what's new.")
+            elif action == "toast":
+                self._notify(updated)
         except Exception:
             log.exception("post-update About failed")
-            if self.cfg.last_version and self.cfg.last_version != _ver:
-                self._notify(f"Updated to Pipevoice {_ver}. Tray menu, About, to see what's new.")
+            if changed:
+                self._notify(updated)
+        try:
+            from . import cloud, welcome
+            # Checked again here: the key may have been pasted in Settings since.
+            if welcome.unfinished_signup and not cloud.has_licence():
+                self._notify(welcome.UNFINISHED_TOAST)
+        except Exception:
+            log.exception("unfinished sign-up reminder failed")
         if self.cfg.last_version != _ver:
             self.cfg.last_version = _ver
             try:
@@ -2405,6 +2424,7 @@ def _setup_logging() -> None:
 
 
 def main() -> None:
+    global _WELCOMED
     _setup_logging()
     # Where each key came from. Without this, "DEEPGRAM_API_KEY is not set" on a
     # machine that has one is a mystery — three .env files can supply it and the
@@ -2420,7 +2440,7 @@ def main() -> None:
             from . import autostart, settings, welcome
             autostart.enable()
             first = config.Config.load()
-            first.welcome_v2_seen = True  # a new install never gets the existing-user offer
+            first.welcome_v2_seen = True  # a new install never gets the update welcome
             first.save()  # also writes config.json so we don't re-prompt
             # show_welcome() returns True unless the user explicitly pressed
             # "I'll set up later". Closing the window is not a choice to skip —
@@ -2430,6 +2450,18 @@ def main() -> None:
                 settings.main(first_run=True)
         except Exception:
             log.exception("first-run setup failed")
+    elif not config.Config.load().welcome_v2_seen:
+        # Updated from before this welcome screen: show it once.
+        try:
+            from . import settings, welcome
+            seen = config.Config.load()
+            seen.welcome_v2_seen = True
+            seen.save()  # before the window, so a crash cannot loop it
+            _WELCOMED = True
+            if welcome.show_welcome(existing=True):
+                settings.main()
+        except Exception:
+            log.exception("update welcome failed")
     log.info("Pipevoice starting (engine=%s)", config.Config.load().engine)
     try:
         App().run()

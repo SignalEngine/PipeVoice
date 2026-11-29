@@ -5,6 +5,8 @@ from __future__ import annotations
 import threading
 import webbrowser
 
+from . import cloud
+
 STATE_COLOR = {
     "idle": (148, 163, 184, 255),
     "recording": (52, 211, 153, 255),
@@ -99,6 +101,8 @@ class Tray:
             Item("Paused", lambda i, it: app.toggle_pause(),
                  checked=lambda it: app.paused),
             Menu.SEPARATOR,
+            Item("Get PipeVoice Cloud…", lambda i, it: app.open_settings(tab="Settings"),
+                 visible=lambda it: not cloud.has_licence()),
             Item("About / What's new…", lambda i, it: app.open_about()),
             Item("Send feedback…", lambda i, it: app.open_feedback()),
             Item("Check for updates…", lambda i, it: app.check_for_updates(manual=True)),

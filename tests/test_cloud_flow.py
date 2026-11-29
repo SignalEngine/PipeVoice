@@ -1,8 +1,11 @@
-"""Cloud flow: setup choices, the one-time offer for existing users, checkout links."""
+"""Cloud flow: setup choices, the one-time welcome for updaters, checkout links."""
 
 import pytest
+from uistub import install_platform_stubs
 
-from wisprlite import cloud, cloud_offer, config, star_prompt, welcome
+install_platform_stubs()  # app.py imports the audio libraries at the top
+
+from wisprlite import app, cloud, config, star_prompt, welcome  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -15,46 +18,6 @@ def isolated(tmp_path, monkeypatch):
     ("cloud", "cloud"), ("local", "local"), ("advanced", "gemini")])
 def test_apply_choice(choice, engine):
     assert welcome.apply_choice(config.Config(), choice).engine == engine
-
-
-@pytest.mark.parametrize("fields, licence, want", [
-    ({}, False, True),                              # plain existing user
-    ({}, True, False),                              # licence holder
-    ({"cloud_offer_shown": True}, False, False),
-    ({"welcome_v2_seen": True}, False, False),      # new install
-    ({"engine": "cloud"}, False, False),
-    ({"engine": "local"}, False, True),
-    ({"launches": 50, "star_prompt_shown": True}, False, True),
-])
-def test_should_show(fields, licence, want):
-    assert cloud_offer.should_show(config.Config(**fields), licence) is want
-
-
-def test_offer_is_saved_as_shown_before_the_dialog(monkeypatch):
-    seen = []
-
-    def crash(open_settings):
-        seen.append(config.Config.load().cloud_offer_shown)
-        raise RuntimeError("boom")
-
-    monkeypatch.setattr(cloud_offer, "_dialog", crash)
-    cfg = config.Config()
-    cloud_offer.maybe_show(cfg, lambda: None)
-    cloud_offer.maybe_show(cfg, lambda: None)
-    assert seen == [True]
-
-
-def test_offer_stays_hidden_if_the_flag_cannot_be_saved(monkeypatch):
-    shown = []
-    monkeypatch.setattr(cloud_offer, "_dialog", lambda o: shown.append(1))
-    cfg = config.Config()
-
-    def full_disk():
-        raise OSError("disk full")
-
-    cfg.save = full_disk
-    cloud_offer.maybe_show(cfg, lambda: None)
-    assert shown == []
 
 
 def test_star_prompt_reports_whether_it_showed(monkeypatch):
@@ -73,12 +36,10 @@ def test_star_prompt_that_failed_to_open_did_not_show(monkeypatch):
 
 def test_checkout_and_portal_links():
     assert cloud.CHECKOUT_URL.startswith("https://buy.polar.sh/")
-    assert cloud.FOUNDER_URL.startswith("https://buy.polar.sh/")
-    assert cloud.CHECKOUT_URL != cloud.FOUNDER_URL
     assert cloud.PORTAL_URL.startswith("https://polar.sh/")
 
 
-def test_a_new_install_that_saw_the_welcome_never_gets_the_offer(monkeypatch):
+def test_a_new_install_that_saw_the_welcome_never_sees_it_again(monkeypatch):
     import tkinter as tk
 
     from uistub import install_platform_stubs
@@ -95,7 +56,6 @@ def test_a_new_install_that_saw_the_welcome_never_gets_the_offer(monkeypatch):
                                            self.destroy()))
     welcome.show_welcome()
     assert seen == [True]
-    assert cloud_offer.should_show(config.Config.load(), False) is False
 
 
 # --- READY step text -------------------------------------------------------
@@ -115,25 +75,47 @@ def test_ready_toggle_wording():
     assert "Hold" not in text and "let go" not in text
 
 
-def test_ready_model_line_and_mic_line_by_choice():
+def test_ready_first_line_names_the_mode_and_last_line_says_press_done():
+    for choice, first in (("cloud", "You're on PipeVoice Cloud."),
+                          ("local", "You're on Free mode.")):
+        lines = welcome.ready_lines(config.Config(), choice)
+        assert lines[0] == first
+        assert lines[-1] == ("Press Done, then use your hotkey. "
+                             "Dictation starts when this window closes.")
+
+
+def test_ready_model_line_by_choice_and_mic_line():
     local, cld = ready("local"), ready("cloud")
-    assert ("Right after you press Done, PipeVoice downloads its speech model (about 150 MB) "
-            "in the background. Your first dictation may wait for it, a minute or two.") in local
-    assert "about 150 MB" not in cld
-    assert "The first time you dictate" not in local
-    assert "After the download, if no words appear:" in local
-    assert "If no words appear:" in cld and "After the download" not in cld
-    assert "tray icon shows progress" not in local
+    model = "The first time, PipeVoice downloads its speech model (150 MB, a minute or two)."
+    assert model in local and model not in cld
+    for text in (local, cld):
+        assert "No words? Allow the microphone in Windows Settings → Privacy & security." in text
 
 
 def test_ready_cancel_link_is_cloud_only():
     assert "Cancel or see next charge ↗" in ready("cloud")
-    assert "Choose your subscription, then Cancel." in ready("cloud")
     assert "Cancel or see next charge" not in ready("local")
 
 
+def test_ready_trial_end_date_comes_before_the_cancel_link(monkeypatch):
+    import datetime
+
+    class Day(datetime.date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 11, 29)
+
+    monkeypatch.setattr(welcome.datetime, "date", Day)
+    lines = welcome.ready_lines(config.Config(), "cloud", trial_started=True)
+    end = "Your free week ends on 6 December. Nothing is charged before then."
+    assert lines.index(end) < lines.index(welcome.CANCEL_LINK)
+    assert not any("free week ends" in line for line in
+                   welcome.ready_lines(config.Config(), "cloud"))
+    assert "free week ends" not in ready("local", trial=True)
+
+
 def test_ready_trial_warning_only_for_free_mode_after_checkout():
-    warning = "Using Free mode does not cancel a Cloud trial you started."
+    warning = "Free mode does not cancel your Cloud trial. Cancel it here before day 7 ↗"
     assert warning in ready("local", trial=True)
     assert warning not in ready("local")
     assert warning not in ready("cloud", trial=True)
@@ -141,16 +123,14 @@ def test_ready_trial_warning_only_for_free_mode_after_checkout():
 
 def test_done_hint_matches_the_mode():
     assert welcome.done_hint(config.Config(hotkey="f9", mode="ptt")) == (
-        "Now open Word (or any app), click where you want to type, "
-        "and hold F9 while you speak.")
+        "Try it in any app: hold F9 and speak.")
     assert welcome.done_hint(config.Config(hotkey="f9", mode="toggle")) == (
-        "Now open Word (or any app), click where you want to type, "
-        "press F9, speak, then press F9 again.")
+        "Try it in any app: press F9, speak, press F9 again.")
 
 
 # --- the real window -------------------------------------------------------
 
-def drive(monkeypatch, script):
+def drive(monkeypatch, script, existing=False):
     """Run show_welcome() on a real Tk window; script(ui) plays the user."""
     import time
     import tkinter as tk
@@ -193,7 +173,13 @@ def drive(monkeypatch, script):
             else:
                 widget.event_generate("<Button-1>")
 
+        def entries(self):
+            self.root.update()
+            return [w for w in self.widgets() if isinstance(w, tk.Entry) and w.winfo_ismapped()]
+
         def activate(self, key):
+            if not self.entries():
+                self.click(START)
             entry = next(w for w in self.widgets() if isinstance(w, tk.Entry))
             entry.delete(0, "end")
             entry.insert(0, key)
@@ -226,31 +212,159 @@ def drive(monkeypatch, script):
             pass
 
     monkeypatch.setattr(tk.Misc, "mainloop", mainloop)
-    result = welcome.show_welcome()
+    result = welcome.show_welcome(existing=existing)
     if failures:
         raise failures[0]
     return result
 
 
 FREE_LINK = "Or use Free mode for now"
+START = "Start free week"
+KEY_LINK = "Can't find your key? ↗"
 
 
 def test_cards_view(monkeypatch):
     def script(ui):
         texts = ui.texts()
-        for want in ("PipeVoice Cloud", " EASIEST · 7 DAYS FREE ", "Free local mode",
-                     " FREE · NO ACCOUNT ", "Advanced setup (for technical users) →",
-                     "I'll set up later"):
+        for want in ("WELCOME TO PIPEVOICE", "Talk faster than you type.",
+                     "You can change this any time in Settings.",
+                     "PipeVoice Cloud", "7 DAYS FREE",
+                     "Best accuracy. Nothing to set up. Then £3 a month or £25 a year.",
+                     "Card needed. Nothing is charged for 7 days. Cancel any time.",
+                     "Your audio is turned into text on our server.",
+                     "Opens checkout in your browser. Keep this window open.",
+                     "Free mode", "FREE", "Free forever. Your voice never leaves this PC.",
+                     "Less accurate on fast speech.", "Use free mode",
+                     "Advanced setup", "I'll set up later"):
             assert want in texts, (want, texts)
-        assert "HOW IT WORKS" not in texts and "MORE SHORTCUTS" not in texts
-        assert not any("CHOOSE YOUR ENGINE" in t or "AI POLISH" in t for t in texts)
-        assert FREE_LINK not in texts
-        ui.click("Start free week ↗")
-        ui.click("Can't find your key? Open my Polar account ↗")
+        assert FREE_LINK not in texts and KEY_LINK not in texts and "Activate" not in texts
+        assert ui.entries() == []
+        ui.click(START)
+        assert len(ui.entries()) == 1
+        texts = ui.texts()
+        for want in ("After checkout, press 'Get my licence key' on the page you land on. "
+                     "Copy the key, come back here, paste it and press Activate.",
+                     "The licence key is the code that turns Cloud on.", "Activate", KEY_LINK):
+            assert want in texts, (want, texts)
+        ui.click(KEY_LINK)
         assert ui.opened == [cloud.CHECKOUT_URL, cloud.PORTAL_URL]
 
     drive(monkeypatch, script)
     assert config.Config.load().engine == "gemini"
+
+
+def test_updater_header_and_buttons(monkeypatch):
+    def script(ui):
+        texts = ui.texts()
+        for want in ("NEW IN PIPEVOICE", "Choose how PipeVoice hears you",
+                     "PipeVoice is updated. Your setup has not changed. "
+                     "Close this window to start dictating.",
+                     "Keep my current setup", "Use free mode"):
+            assert want in texts, (want, texts)
+
+    drive(monkeypatch, script, existing=True)
+
+
+@pytest.mark.parametrize("existing, opens_settings", [(True, False), (False, True)])
+def test_x_on_the_cards(monkeypatch, existing, opens_settings):
+    assert drive(monkeypatch, close_window, existing=existing) is opens_settings
+
+
+def test_a_local_updater_keeps_free_mode_and_only_the_engine_can_change(monkeypatch):
+    from dataclasses import asdict
+
+    config.Config(engine="local", hotkey="f9", mode="toggle", welcome_v2_seen=True).save()
+    before = asdict(config.Config.load())
+
+    def script(ui):
+        assert "Use free mode" not in ui.texts()
+        ui.click("Keep Free mode")
+        ui.click("Done")
+
+    assert drive(monkeypatch, script, existing=True) is False
+    after = asdict(config.Config.load())
+    assert {k for k in before if before[k] != after[k]} <= {"engine"}
+    assert after["engine"] == "local"
+
+
+def test_a_new_install_never_says_keep_free_mode(monkeypatch):
+    config.Config(engine="local").save()
+
+    def script(ui):
+        assert "Use free mode" in ui.texts() and "Keep Free mode" not in ui.texts()
+
+    drive(monkeypatch, script)
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_an_active_subscriber_keeps_cloud_and_gets_no_key_box(monkeypatch, existing):
+    monkeypatch.setattr(cloud, "has_licence", lambda: True)
+
+    def script(ui):
+        texts = ui.texts()
+        assert "Cloud is already active on this PC." in texts
+        assert ui.entries() == [] and START not in texts and "Activate" not in texts
+        assert not any("Card needed" in t or "Opens checkout" in t for t in texts)
+        ui.click("Keep using Cloud")
+        texts = ui.texts()
+        assert "You're on PipeVoice Cloud." in texts
+        assert not any("free week ends" in t for t in texts)
+        ui.click("Done")
+
+    assert drive(monkeypatch, script, existing=existing) is False
+    assert config.Config.load().engine == "cloud"
+    assert welcome.unfinished_signup is False
+
+
+@pytest.mark.parametrize("leave", ["keep", "close"])
+def test_closing_mid_signup_is_flagged_for_the_reminder(monkeypatch, leave):
+    def script(ui):
+        ui.click(START)
+        ui.click("Keep my current setup") if leave == "keep" else close_window(ui)
+
+    drive(monkeypatch, script, existing=True)
+    assert welcome.unfinished_signup is True
+
+
+@pytest.mark.parametrize("path", ["no trial", "free", "advanced"])
+def test_no_reminder_flag_otherwise(monkeypatch, path):
+    welcome.unfinished_signup = True  # each window starts clean
+
+    def script(ui):
+        if path == "no trial":
+            close_window(ui)
+            return
+        ui.click(START)
+        ui.click("Use free mode" if path == "free" else "Advanced setup")
+
+    drive(monkeypatch, script)
+    assert welcome.unfinished_signup is False
+
+
+def test_the_window_comes_to_the_front_then_drops_topmost_after_2s(monkeypatch):
+    import tkinter as tk
+
+    events, later = [], []
+    monkeypatch.setattr(tk.Misc, "lift", lambda self, *a: events.append("lift"))
+    monkeypatch.setattr(tk.Misc, "focus_force", lambda self: events.append("focus"))
+    monkeypatch.setattr(tk.Wm, "attributes",
+                        lambda self, *a: events.append(a) if a[:1] == ("-topmost",) else None)
+    real_after = tk.Misc.after
+
+    def after(self, ms, func=None, *args):
+        if ms == 2000:
+            later.append(func)
+        return real_after(self, ms, func, *args)
+
+    monkeypatch.setattr(tk.Misc, "after", after)
+
+    def script(ui):
+        assert events == ["lift", "focus", ("-topmost", True)]
+        assert len(later) == 1
+        later[0]()
+        assert events[-1] == ("-topmost", False)
+
+    drive(monkeypatch, script)
 
 
 def test_free_mode_then_done_does_not_open_settings(monkeypatch):
@@ -267,7 +381,7 @@ def test_free_mode_then_done_does_not_open_settings(monkeypatch):
 
 def test_advanced_opens_settings_and_changes_nothing(monkeypatch):
     assert drive(monkeypatch,
-                 lambda ui: ui.click("Advanced setup (for technical users) →")) is True
+                 lambda ui: ui.click("Advanced setup")) is True
     assert config.Config.load().engine == "gemini"
 
 
@@ -275,7 +389,7 @@ def test_failed_activation_shows_the_reason_and_a_free_way_out(monkeypatch):
     monkeypatch.setattr(cloud, "activate", lambda key: (False, "Key not found"))
 
     def script(ui):
-        ui.click("Start free week ↗")
+        ui.click(START)
         ui.activate("PV-BAD")
         ui.wait_for("Key not found")
         assert str(ui.find("Activate").cget("state")) == "normal"
@@ -309,6 +423,7 @@ def test_successful_activation_reaches_ready_on_cloud(monkeypatch):
         assert str(ui.find("Use free mode").cget("state")) == "disabled"
         release.set()
         ui.wait_for("You're ready.")
+        ui.opened.clear()  # activate() pressed Start free week first
         ui.click("Cancel or see next charge ↗")
         assert ui.opened == [cloud.PORTAL_URL]
         ui.click("Done")
@@ -333,7 +448,7 @@ def test_start_free_week_lets_the_browser_come_to_the_front(monkeypatch):
 
     def script(ui):
         monkeypatch.setattr("webbrowser.open", lambda url: events.append(("open", url)))
-        ui.click("Start free week ↗")
+        ui.click(START)
 
     drive(monkeypatch, script)
     assert events == [("topmost", True), ("topmost", False), ("open", cloud.CHECKOUT_URL)]
@@ -366,6 +481,20 @@ def test_a_success_after_the_window_closed_never_switches_the_engine(monkeypatch
 
 # --- small screens ---------------------------------------------------------
 
+@pytest.mark.parametrize("choose_free", [False, True])
+def test_the_window_keeps_the_mock_size(monkeypatch, choose_free):
+    from wisprlite import theme
+
+    screen(monkeypatch, 1080)
+
+    def script(ui):
+        if choose_free:
+            ui.click("Use free mode")
+        ui.root.update()
+        assert (ui.root.winfo_width(), ui.root.winfo_height()) == (theme.px(720), theme.px(600))
+
+    drive(monkeypatch, script)
+
 def screen(monkeypatch, height):
     import tkinter as tk
 
@@ -395,10 +524,16 @@ def test_main_controls_are_visible_on_a_720px_screen(monkeypatch):
     def script(ui):
         ui.root.update()
         assert ui.root.winfo_height() <= 640
-        for text in ("Start free week ↗", "Activate", "Use free mode",
-                     "Advanced setup (for technical users) →"):
+        footer = ("Advanced setup", "I'll set up later")
+        for text in (START, "Use free mode", *footer):
             fit = fully_visible(ui, text)
             assert fit, f"{text}: {fit!r}"
+        ui.click(START)
+        ui.root.update()
+        assert ui.root.winfo_height() <= 640
+        for text in (START, "Activate", KEY_LINK, "Use free mode", *footer):
+            fit = fully_visible(ui, text)
+            assert fit, f"key box open, {text}: {fit!r}"
         ui.click("Use free mode")
         ui.root.update()
         assert ui.root.winfo_height() <= 640
@@ -538,7 +673,7 @@ def test_a_crashing_activation_never_traps_the_user(monkeypatch):
     assert drive(monkeypatch, script) is False
 
 
-ADVANCED = "Advanced setup (for technical users) →"
+ADVANCED = "Advanced setup"
 TOO_SLOW = "Still trying to reach the licence server. Wait here, or use Free mode for now."
 
 
@@ -704,3 +839,183 @@ def test_closing_ready_with_x_does_not_open_settings(monkeypatch):
         close_window(ui)
 
     assert drive(monkeypatch, script) is False
+
+
+# --- show once to updating users -------------------------------------------
+
+def run_main(monkeypatch, go=False):
+    """app.main() with nothing real running; returns what it did."""
+    from wisprlite import autostart, settings
+
+    did = []
+
+    def show(existing=False):
+        did.append(("welcome", existing, config.Config.load().welcome_v2_seen))
+        return go
+
+    class FakeApp:
+        def run(self):
+            did.append("run")
+
+    monkeypatch.setattr(app, "App", FakeApp)
+    monkeypatch.setattr(app, "_setup_logging", lambda: None)
+    monkeypatch.setattr(app, "_WELCOMED", False)
+    monkeypatch.setattr(autostart, "enable", lambda: did.append("autostart"))
+    monkeypatch.setattr(welcome, "show_welcome", show)
+    monkeypatch.setattr(settings, "main", lambda *a, **k: did.append(("settings", a, k)))
+    app.main()
+    return did
+
+
+def test_an_updater_sees_the_welcome_once_with_the_flag_saved_first(monkeypatch):
+    config.Config(welcome_v2_seen=False).save()
+    assert run_main(monkeypatch) == [("welcome", True, True), "run"]
+    assert app._WELCOMED is True
+    assert run_main(monkeypatch) == ["run"]
+    assert app._WELCOMED is False
+
+
+def test_an_updater_who_picks_advanced_gets_plain_settings(monkeypatch):
+    config.Config(welcome_v2_seen=False).save()
+    assert run_main(monkeypatch, go=True) == [("welcome", True, True), ("settings", (), {}), "run"]
+
+
+def test_a_crashing_update_welcome_never_loops_or_blocks_the_app(monkeypatch):
+    config.Config(welcome_v2_seen=False).save()
+    from wisprlite import autostart  # noqa: F401
+
+    did = []
+    monkeypatch.setattr(app, "App", lambda: type("A", (), {"run": lambda s: did.append("run")})())
+    monkeypatch.setattr(app, "_setup_logging", lambda: None)
+    monkeypatch.setattr(app, "_WELCOMED", False)
+
+    def boom(existing=False):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(welcome, "show_welcome", boom)
+    app.main()
+    assert did == ["run"] and config.Config.load().welcome_v2_seen is True
+
+
+def test_a_first_run_is_not_also_an_update(monkeypatch):
+    assert run_main(monkeypatch) == ["autostart", ("welcome", False, True), "run"]
+    assert app._WELCOMED is False
+
+
+@pytest.mark.parametrize("welcomed, pending, changed, want", [
+    (False, True, True, "about"),
+    (True, True, True, "toast"),    # no About, the update toast stays
+    (True, True, False, "toast"),
+    (False, False, True, "toast"),
+    (True, False, True, "toast"),
+    (False, False, False, None),
+    (True, False, False, None),
+])
+def test_after_update(welcomed, pending, changed, want):
+    assert app._after_update(welcomed, pending, changed) == want
+
+
+def test_an_old_config_with_the_dropped_offer_key_still_loads():
+    config.CONFIG_PATH.write_text('{"cloud_offer_shown": true, "engine": "local"}',
+                                  encoding="utf-8")
+    cfg = config.Config.load()
+    assert cfg.engine == "local" and not hasattr(cfg, "cloud_offer_shown")
+
+
+# --- Get Cloud is always reachable ------------------------------------------
+
+def test_tray_offers_cloud_only_without_a_licence(monkeypatch):
+    import sys
+    import types
+
+    from wisprlite.tray import Tray
+
+    class Item:
+        def __init__(self, text, action=None, **kw):
+            self.text, self.action, self.kw = text, action, kw
+
+    class Menu:
+        SEPARATOR = Item("-")
+
+        def __init__(self, *items):
+            self.items = items
+
+    menus = []
+    fake = types.ModuleType("pystray")
+    fake.Menu, fake.MenuItem = Menu, Item
+    fake.Icon = lambda *a: (menus.append(a[3]), types.SimpleNamespace(run_detached=lambda: None))[1]
+    monkeypatch.setitem(sys.modules, "pystray", fake)
+
+    opened = []
+    Tray(types.SimpleNamespace(open_settings=lambda **kw: opened.append(kw))).start()
+    labels = [i.text for i in menus[0].items]
+    at = labels.index("Get PipeVoice Cloud…")
+    assert labels[at + 1] == "About / What's new…"
+    item = menus[0].items[at]
+    licence = []
+    monkeypatch.setattr(cloud, "has_licence", lambda: bool(licence))
+    assert item.kw["visible"](item) is True
+    licence.append(1)
+    assert item.kw["visible"](item) is False   # evaluated live, no restart
+    monkeypatch.setattr("webbrowser.open", lambda url: opened.append(url))
+    item.action(None, item)
+    assert opened == [{"tab": "Settings"}]     # never straight to checkout
+
+
+@pytest.mark.parametrize("licensed", [False, True])
+def test_settings_top_button_follows_the_licence(monkeypatch, licensed):
+    import tkinter as tk
+
+    from uistub import install_platform_stubs
+
+    install_platform_stubs()
+    try:
+        tk.Tk().destroy()
+    except tk.TclError:
+        pytest.skip("no display")
+    from wisprlite import settings
+
+    licence = [1] if licensed else []
+    monkeypatch.setattr(cloud, "has_licence", lambda: bool(licence))
+    monkeypatch.setattr(cloud, "remove", lambda: (licence.clear(), {})[1])
+    monkeypatch.setattr(cloud, "deactivate", lambda state: False)
+    monkeypatch.delenv("PV_TAB", raising=False)
+    opened, failures = [], []
+    monkeypatch.setattr("webbrowser.open", lambda url, *a, **k: opened.append(url))
+
+    def walk(widget):
+        for child in widget.winfo_children():
+            yield child
+            yield from walk(child)
+
+    def user(root, n=0):
+        try:
+            root.update()
+            buttons = {str(w.cget("text")): w for w in walk(root)
+                       if w.winfo_class() == "TButton"}
+            top = buttons["Get Cloud · 7 days free"]
+            labels = [str(w.cget("text")) for w in walk(root) if isinstance(w, tk.Label)]
+            assert "Already signed up? Paste your key here." in labels
+            assert bool(top.winfo_manager()) is not licensed
+            if licensed:
+                row = next(w.master for w in walk(root) if w.winfo_class() == "TButton"
+                           and str(w.cget("text")) == "Activate")
+                next(w for w in row.winfo_children() if w.winfo_class() == "TButton"
+                     and str(w.cget("text")) == "Remove").invoke()
+                root.update()
+                assert top.winfo_ismapped()
+            else:
+                top.invoke()
+                root.update()
+                assert opened == [cloud.CHECKOUT_URL]
+                card = next(w for w in walk(root) if isinstance(w, tk.Label)
+                            and w.cget("text") == "PipeVoice Cloud")
+                assert card.winfo_ismapped()    # the Settings tab is showing
+        except BaseException as exc:
+            failures.append(exc)
+        root.destroy()
+
+    monkeypatch.setattr(tk.Misc, "mainloop", user)
+    settings.main()
+    if failures:
+        raise failures[0]

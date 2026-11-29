@@ -724,6 +724,14 @@ def main(first_run: bool = False) -> None:
             _w.bind("<Button-1>", lambda e, n=_name: _show_tab(n))
         _tab_w[_name] = (lbl, ul)
 
+    def _get_cloud():
+        webbrowser.open(cloud.CHECKOUT_URL)
+        _show_tab("Settings")  # where the licence box is
+
+    # Packed by _cloud_sync_links (the Cloud card), only while there is no licence.
+    top_cloud_btn = ttk.Button(tabbar, text="Get Cloud \u00b7 7 days free",
+                               style="Accent.TButton", command=_get_cloud)
+
     # --- Settings tab: scrollable form ---
     _canvas = tk.Canvas(tab_settings, bg=BG, highlightthickness=0)
     _vbar = ttk.Scrollbar(tab_settings, orient="vertical", command=_canvas.yview)
@@ -1615,6 +1623,8 @@ def main(first_run: bool = False) -> None:
         link.bind("<Button-1>", lambda e: webbrowser.open(cloud.PORTAL_URL))
         return link
 
+    tk.Label(c, text="Already signed up? Paste your key here.", bg=CARD, fg=MUTED,
+             font=theme.font("caption")).pack(anchor="w", padx=px(18), pady=px((0, 4)))
     _portal_link("Where's my key? Open my Polar account ↗").pack(
         anchor="w", padx=px(18), pady=px((0, 4)))
     cloud_cancel_link = _portal_link("Cancel or see next charge ↗")
@@ -1626,10 +1636,12 @@ def main(first_run: bool = False) -> None:
     def _cloud_sync_links():
         if cloud.has_licence():
             cloud_get_btn.pack_forget()
+            top_cloud_btn.pack_forget()
             cloud_cancel_link.pack(anchor="w", padx=px(18), pady=px((0, 4)),
                                    before=cloud_status)
         else:
             cloud_get_btn.pack(side="left", padx=px((8, 0)))
+            top_cloud_btn.pack(side="right", padx=px((0, 8)))
             cloud_cancel_link.pack_forget()
 
     _cloud_sync_links()
