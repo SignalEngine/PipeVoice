@@ -229,7 +229,7 @@ def show_welcome() -> bool:
     def show_ready(choice):
         cards.destroy()
         btns.destroy()
-        if ready["view"] is not None:  # a late activation replaces the Free summary
+        if ready["view"] is not None:  # defensive: READY is built once
             ready["view"].destroy()
         view = ready["view"] = tk.Frame(wrap, bg=BG)
         view.pack(fill="x", pady=(18, 0))
@@ -369,7 +369,8 @@ def show_welcome() -> bool:
             return
         # Closing the window is NOT a choice to skip setup. Treating it as one
         # dropped a brand-new user straight to the tray with nothing on screen.
-        result["go"] = True
+        # On READY they are set up, so X is the same as Done.
+        result["go"] = ready["view"] is None
         root.destroy()
 
     root.protocol("WM_DELETE_WINDOW", dismissed)

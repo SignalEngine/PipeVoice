@@ -506,7 +506,8 @@ def test_later_and_x_wait_for_the_activation(monkeypatch, works, leave, opens_se
         with pytest.raises(Exception):  # the window really went
             ui.root.winfo_children()[0].winfo_ismapped()
 
-    assert drive(monkeypatch, script) is opens_settings
+    # X on READY (after success) is the same as Done; X before a choice opens Settings
+    assert drive(monkeypatch, script) is (opens_settings and not works)
 
 
 def test_a_crashing_activation_never_traps_the_user(monkeypatch):
@@ -681,3 +682,12 @@ def test_a_late_failure_after_the_limit_unlocks_activate(monkeypatch, slow_serve
         ui.click("I'll set up later")
 
     drive(monkeypatch, script)
+
+
+def test_closing_ready_with_x_does_not_open_settings(monkeypatch):
+    def script(ui):
+        ui.click("Use free mode")
+        ui.wait_for("You're ready.")
+        close_window(ui)
+
+    assert drive(monkeypatch, script) is False
