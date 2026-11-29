@@ -30,10 +30,19 @@ Mock (720×600 window, colours from the site):
 - Use `theme.font(role)` and `theme.px()` everywhere; no raw `("Segoe UI", 9)` tuples left in welcome.py. Call `theme.enable_dpi_awareness()` before `tk.Tk()` and `theme.init(root)` right after (check settings.py for the exact order).
 - Keep every behaviour test-visible today: `activating` lock, poll + `ACTIVATION_LIMIT_S`, `activated()` early return, `dismissed()`, `result["go"]`. The window must still fit a 720 px tall screen (existing test `test_cloud_flow.py` 720 px test must pass, also with the key box open).
 
+## T1b. Journey-walk fixes (round 1 BLOCK, 29 Nov)
+- Updater subline: "PipeVoice is updated. Your setup has not changed. Close this window to start dictating." (the hotkey only starts after this window closes: `main()` runs before `App.run`). New installs keep "You can change this any time in Settings."
+- Cloud card, no licence: add one caption line under the price: "Card needed. Nothing is charged for 7 days. Cancel any time."
+- Key box text after "Start free week": "After checkout, press 'Get my licence key' on the page you land on. Copy the key, come back here, paste it and press Activate." (this matches the live https://pipevoice.app/cloud-welcome page). Under the entry: "The licence key is the code that turns Cloud on." in caption.
+- Updater whose `cfg.engine` is already `local`: the Free card's button reads "Keep Free mode" (same action `choose("local")`; it changes no other setting — assert in a test that only `engine` can change).
+- Updater whose engine is cloud-with-licence: see the Cloud-active card in T1.
+- READY first line names the mode: "You're on PipeVoice Cloud." / "You're on Free mode." (add to `ready_lines` as line 1, before the hotkey line). Done closes to the tray; Settings opens ONLY from "Advanced setup".
+- Activation status lines stay exactly as today (they are already specific: "Activating…", the server's message, TOO_SLOW, "Or use Free mode for now").
+
 ## T2. Show once to updating users (`app.py`)
 - In `main()`, after the `if not config.CONFIG_PATH.exists():` block, add `elif not config.Config.load().welcome_v2_seen:` → set `welcome_v2_seen = True`, save FIRST (a crash must not loop it), then `go = welcome.show_welcome(existing=True)`; if `go`: `settings.main()` (NOT first_run). Wrap in try/except + `log.exception` like the first-run block. Set a module flag (e.g. `_WELCOMED = True`) when this path ran.
 - For `existing=True`, closing the window with X means "keep my setup": `dismissed()` sets `result["go"] = False` on the cards view (new installs keep today's behaviour: X opens Settings).
-- In `App.run`, the post-update block: still call `_upd.take_pending(_ver)` (so the marker is consumed), but do NOT open About when `_WELCOMED`; also skip the "Updated to …" toast when `_WELCOMED`.
+- In `App.run`, the post-update block: still call `_upd.take_pending(_ver)` (so the marker is consumed), but do NOT open About when `_WELCOMED`. KEEP the "Updated to …" tray toast on that launch, so the person sees the update finished.
 - The Cloud card in `App.run` / star prompt: remove the `cloud_offer` call; keep `star_prompt.maybe_show(self.cfg)`, but do not show it in the same launch when `_WELCOMED` (one window per launch).
 
 ## T3. Remove the founder popup
