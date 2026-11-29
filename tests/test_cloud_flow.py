@@ -372,10 +372,21 @@ def screen(monkeypatch, height):
     monkeypatch.setattr(tk.Misc, "winfo_screenheight", lambda self: height)
 
 
+class Fit:  # truthy when the widget's bottom is inside the window; prints both on failure
+    def __init__(self, bottom, height):
+        self.bottom, self.height = bottom, height
+
+    def __bool__(self):
+        return self.bottom <= self.height
+
+    def __repr__(self):
+        return f"bottom={self.bottom} window={self.height}"
+
+
 def fully_visible(ui, text):
     widget = ui.find(text)
     bottom = widget.winfo_rooty() - ui.root.winfo_rooty() + widget.winfo_height()
-    return bottom <= ui.root.winfo_height()
+    return Fit(bottom, ui.root.winfo_height())
 
 
 def test_main_controls_are_visible_on_a_720px_screen(monkeypatch):
@@ -386,11 +397,13 @@ def test_main_controls_are_visible_on_a_720px_screen(monkeypatch):
         assert ui.root.winfo_height() <= 640
         for text in ("Start free week ↗", "Activate", "Use free mode",
                      "Advanced setup (for technical users) →"):
-            assert fully_visible(ui, text), text
+            fit = fully_visible(ui, text)
+            assert fit, f"{text}: {fit!r}"
         ui.click("Use free mode")
         ui.root.update()
         assert ui.root.winfo_height() <= 640
-        assert fully_visible(ui, "Done")
+        fit = fully_visible(ui, "Done")
+        assert fit, f"Done: {fit!r}"
 
     drive(monkeypatch, script)
 

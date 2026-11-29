@@ -30,7 +30,7 @@ FG = "#e5e7eb"
 MUTED = "#94a3b8"
 ACCENT = "#e06c75"
 GOOD = "#98c379"
-WRAP = 480  # px: the width long lines wrap at
+WRAP = 600  # px: the width long lines wrap at; wider = shorter, so it fits a 720 px screen
 # The network timeout is per step, so it caps nothing: unlock the window after this.
 ACTIVATION_LIMIT_S = 30
 TOO_SLOW = "Still trying to reach the licence server. Wait here, or use Free mode for now."
