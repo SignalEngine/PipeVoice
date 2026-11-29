@@ -1,9 +1,11 @@
 """First-run welcome / tutorial splash.
 
-Shown once on first launch (before the settings window) to explain how Pipevoice
-works, which engine to pick for speed, and how to get a key (or stay fully
-offline). Returns True if the user clicked "Get started" (so the caller opens
-Settings next), False if they chose to set up later.
+Shown once on first launch, before the app starts. It explains how PipeVoice
+works and offers PipeVoice Cloud or the free local mode (plus a link to the full
+Settings), then shows a READY summary. Returns True when the caller should open
+Settings next (Advanced setup, or the window was closed), False when not.
+
+Nothing is listening yet while this window is open: App() starts after it.
 
 Plain Tk on the app's dark palette; runs its own short-lived root, fully torn
 down before anything else starts (same pattern as keyprompt).
@@ -11,9 +13,16 @@ down before anything else starts (same pattern as keyprompt).
 
 from __future__ import annotations
 
+import functools
+import gc
+import logging
+import threading
+import time
 import webbrowser
 
-from . import config
+from . import cloud, config
+
+log = logging.getLogger("wisprlite")
 
 BG = "#13151d"
 CARD = "#1b1e29"
@@ -21,13 +30,14 @@ FG = "#e5e7eb"
 MUTED = "#94a3b8"
 ACCENT = "#e06c75"
 GOOD = "#98c379"
-WARN = "#e5c07b"
+WRAP = 480  # px: the width long lines wrap at
+# The network timeout is per step, so it caps nothing: unlock the window after this.
+ACTIVATION_LIMIT_S = 30
+TOO_SLOW = "Still trying to reach the licence server. Wait here, or use Free mode for now."
 
-OPENAI_URL = "https://platform.openai.com/api-keys"
-DEEPGRAM_URL = "https://console.deepgram.com/"
-GEMINI_URL = "https://aistudio.google.com/apikey"
-GROQ_URL = "https://console.groq.com/keys"
-OLLAMA_URL = "https://ollama.com/download"
+CANCEL_LINK = "Cancel or see next charge ↗"
+TRIAL_WARNING = ("Using Free mode does not cancel a Cloud trial you started. To cancel: "
+                 "Open my Polar account ↗ → your subscription → Cancel, before day 7.")
 
 
 def _pretty(combo: str) -> str:
@@ -44,6 +54,72 @@ def hotkey_rows(cfg) -> list[tuple[str, str]]:
     return [(_pretty(c), w) for c, w in rows if c]
 
 
+def apply_choice(cfg, choice: str):
+    """What a setup choice changes: "cloud" | "local" | "advanced" (changes nothing)."""
+    if choice in ("cloud", "local"):
+        cfg.engine = choice
+    return cfg
+
+
+def ready_lines(cfg, choice: str, trial_started: bool = False) -> list[str]:
+    """The READY step's text. choice is "cloud" or "local"."""
+    key = _pretty(cfg.hotkey)
+    how = (f"Press {key}, speak, then press {key} again." if cfg.mode == "toggle"
+           else f"Hold {key}, speak, then let go.")
+    lines = ["After you press Done, click in any text box (Word, Gmail, anywhere). "
+             f"{how} Your words appear where the cursor is."]
+    mic = ("check Windows Settings → Privacy & security → Microphone, "
+           "and that PipeVoice is allowed.")
+    if choice == "local":
+        lines += ["Right after you press Done, PipeVoice downloads its speech model "
+                  "(about 150 MB) in the background. Your first dictation may wait for it, "
+                  "a minute or two.",
+                  "After the download, if no words appear: " + mic]
+    else:
+        lines.append("If no words appear: " + mic)
+    lines.append("When PipeVoice is running, it lives in the tray by the clock "
+                 "(click ^ if you can't see it). Right-click it for Settings.")
+    if choice == "cloud":
+        lines += [CANCEL_LINK, "Choose your subscription, then Cancel."]
+    elif trial_started:
+        lines.append(TRIAL_WARNING)
+    return lines
+
+
+def done_hint(cfg) -> str:
+    """The line next to Done."""
+    key = _pretty(cfg.hotkey)
+    how = (f"press {key}, speak, then press {key} again." if cfg.mode == "toggle"
+           else f"and hold {key} while you speak.")
+    return "Now open Word (or any app), click where you want to type, " + how
+
+
+def _activate_in_background(key: str, answers: list) -> None:
+    """Worker thread. It must hold no Tk object: if this thread drops the last
+    reference to a closed window, Tcl aborts the whole process. It never changes the
+    engine: a late success after the user left or chose Free only saves the licence
+    (cloud.activate), so audio never goes to Cloud without the user seeing it."""
+    try:
+        ok, message = cloud.activate(key)
+    except Exception as exc:  # always answer: the window's exits wait for this
+        log.warning("cloud activation crashed: %s", type(exc).__name__)
+        ok, message = False, "Activation failed. Try again later"
+    answers.append((ok, message))
+
+
+def _free_tk_here(show):
+    """Collect the closed window's Tk objects on this thread. Left as garbage, a
+    later background thread could collect them, and Tcl then aborts the process."""
+    @functools.wraps(show)
+    def wrapper() -> bool:
+        try:
+            return show()
+        finally:
+            gc.collect()
+    return wrapper
+
+
+@_free_tk_here
 def show_welcome() -> bool:
     """Display the welcome/tutorial. Returns True to continue to Settings."""
     try:
@@ -53,6 +129,12 @@ def show_welcome() -> bool:
 
     result = {"go": False}
     cfg = config.Config.load()
+    # A new install: the one-time Cloud offer is only for people from before this.
+    cfg.welcome_v2_seen = True
+    try:
+        cfg.save()
+    except Exception:
+        pass  # an unwritable config must not hide the welcome window
 
     root = tk.Tk()
     root.title("Welcome to Pipevoice")
@@ -65,8 +147,33 @@ def show_welcome() -> bool:
         except Exception:
             pass
 
-    wrap = tk.Frame(root, bg=BG, padx=34, pady=28)
-    wrap.pack()
+    # The body scrolls only when the screen is too short for it.
+    canvas = tk.Canvas(root, bg=BG, highlightthickness=0)
+    bar = tk.Scrollbar(root, orient="vertical", command=canvas.yview)
+    canvas.configure(yscrollcommand=bar.set)
+    canvas.pack(side="left")
+    wrap = tk.Frame(canvas, bg=BG, padx=34, pady=14)
+    canvas.create_window((0, 0), window=wrap, anchor="nw")
+
+    def fit(_event=None):
+        width, height = wrap.winfo_reqwidth(), wrap.winfo_reqheight()
+        view = min(height, root.winfo_screenheight() - 80)
+        canvas.config(width=width, height=view, scrollregion=(0, 0, width, height))
+        if height > view:
+            bar.pack(side="right", fill="y")
+        else:
+            bar.pack_forget()
+            canvas.yview_moveto(0)
+
+    wrap.bind("<Configure>", fit)
+
+    def wheel(event):
+        if wrap.winfo_reqheight() > canvas.winfo_height():
+            up = event.num == 4 or (event.num != 5 and event.delta > 0)
+            canvas.yview_scroll(-1 if up else 1, "units")
+
+    for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):  # 4/5: X11
+        root.bind_all(sequence, wheel)
 
     # --- header ---
     from . import branding
@@ -74,102 +181,182 @@ def show_welcome() -> bool:
     tk.Label(wrap, text="Talk faster than you type.", bg=BG, fg=FG,
              font=("Segoe UI", 13)).pack(anchor="w", pady=(2, 0))
     tk.Label(wrap, text="Push-to-talk voice typing for Windows — your words land in any app.",
-             bg=BG, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w", pady=(3, 18))
+             bg=BG, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w", pady=(3, 6))
 
-    # --- how it works ---
-    tk.Label(wrap, text="HOW IT WORKS", bg=BG, fg=ACCENT,
-             font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(0, 4))
-    steps = [
-        ("1", "Hold your hotkey", "default: Ctrl + \\"),
-        ("2", "Talk", "just say what you want typed"),
-        ("3", "Release", "your words type wherever the cursor is"),
-    ]
-    for n, title, sub in steps:
-        row = tk.Frame(wrap, bg=BG)
-        row.pack(anchor="w", fill="x", pady=3)
-        tk.Label(row, text=f" {n} ", bg=CARD, fg=ACCENT,
-                 font=("Consolas", 10, "bold")).pack(side="left")
-        tk.Label(row, text=f"  {title}", bg=BG, fg=FG,
-                 font=("Segoe UI", 10, "bold")).pack(side="left")
-        tk.Label(row, text=f"  — {sub}", bg=BG, fg=MUTED,
-                 font=("Segoe UI", 9)).pack(side="left")
+    # Everything below here is swapped for the READY step after a choice.
+    cards = tk.Frame(wrap, bg=BG)
+    cards.pack(fill="x")
+    trial = {"started": False}
+    activating = {"now": False}  # "later" and X wait: a later save would undo Cloud
 
-    # The other hotkeys. Nobody finds a feature whose shortcut lives only in
-    # Settings, so name them on the first screen anyone sees.
-    tk.Label(wrap, text="MORE SHORTCUTS", bg=BG, fg=ACCENT,
-             font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(14, 4))
-    for combo, what in hotkey_rows(cfg):
-        row = tk.Frame(wrap, bg=BG)
-        row.pack(anchor="w", fill="x", pady=2)
-        tk.Label(row, text=f" {combo} ", bg=CARD, fg=FG,
-                 font=("Consolas", 9, "bold")).pack(side="left")
-        tk.Label(row, text=f"  {what}", bg=BG, fg=MUTED,
-                 font=("Segoe UI", 9)).pack(side="left")
+    def text(parent, value, fg=MUTED, size=9, **pack):
+        label = tk.Label(parent, text=value, bg=parent.cget("bg"), fg=fg, justify="left",
+                         wraplength=WRAP, font=("Segoe UI", size))
+        label.pack(anchor="w", **pack)
+        return label
 
-    # --- choose an engine (speed!) ---
-    tk.Label(wrap, text="CHOOSE YOUR ENGINE — THIS DECIDES YOUR SPEED", bg=BG, fg=ACCENT,
-             font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(22, 2))
-    tk.Label(wrap, text="Gemini is free and set as your default — one key also does the AI polish. Switch anytime.",
-             bg=BG, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w", pady=(0, 8))
+    def link(parent, value, command, fg=ACCENT):
+        label = text(parent, value, fg=fg, pady=(3, 0))
+        label.config(cursor="hand2", font=("Segoe UI", 9, "underline"))
+        label.bind("<Button-1>", lambda e: command())
+        return label
 
-    def engine_card(name, badge_text, badge_color, desc, url=None):
-        card = tk.Frame(wrap, bg=CARD, padx=14, pady=9)
-        card.pack(anchor="w", fill="x", pady=4)
-        top = tk.Frame(card, bg=CARD)
+    def button(parent, value, command, primary=False):
+        return tk.Button(parent, text=value, command=command,
+                         bg=ACCENT if primary else "#262a3a",
+                         fg="#1a0c0d" if primary else FG,
+                         activebackground="#e8838b" if primary else "#303548",
+                         relief="flat", padx=16, pady=6,
+                         font=("Segoe UI", 9, "bold"))
+
+    def portal():
+        webbrowser.open(cloud.PORTAL_URL)
+
+    def card(title, badge, badge_color, desc):
+        box = tk.Frame(cards, bg=CARD, padx=14, pady=10)
+        box.pack(anchor="w", fill="x", pady=4)
+        top = tk.Frame(box, bg=CARD)
         top.pack(anchor="w", fill="x")
-        tk.Label(top, text=name, bg=CARD, fg=FG,
-                 font=("Segoe UI", 10, "bold")).pack(side="left")
-        tk.Label(top, text=f" {badge_text} ", bg=badge_color, fg="#10131a",
+        tk.Label(top, text=title, bg=CARD, fg=FG,
+                 font=("Segoe UI", 11, "bold")).pack(side="left")
+        tk.Label(top, text=f" {badge} ", bg=badge_color, fg="#10131a",
                  font=("Segoe UI", 7, "bold")).pack(side="left", padx=(8, 0))
-        if url:
-            link = tk.Label(top, text="Get free key  ↗", bg=CARD, fg=ACCENT, cursor="hand2",
-                            font=("Segoe UI", 9, "underline"))
-            link.pack(side="right")
-            link.bind("<Button-1>", lambda e, u=url: webbrowser.open(u))
-        tk.Label(card, text=desc, bg=CARD, fg=MUTED,
-                 font=("Segoe UI", 8)).pack(anchor="w", pady=(2, 0))
+        text(box, desc, pady=(3, 0))
+        return box
 
-    engine_card("Gemini", "FREE · DEFAULT", GOOD,
-                "Genuinely free, no credit card — and one key also powers the AI polish. Transcribes after you release.",
-                GEMINI_URL)
-    engine_card("Groq Whisper", "FAST · ACCURATE", GOOD,
-                "Real Whisper accuracy, ~9x cheaper than OpenAI and near-instant. Free dev tier.",
-                GROQ_URL)
-    engine_card("Deepgram", "FASTEST · LIVE", GOOD,
-                "Text appears as you speak. Best for long dictation. $200 free credit, no card — about 430 hours.",
-                DEEPGRAM_URL)
-    engine_card("Local Whisper", "PRIVATE · FREE · NO KEY", MUTED,
-                "Runs entirely on your PC, your audio and text never leave your PC. Slowest — raise the model size for accuracy.")
+    ready = {"view": None}
 
-    # --- optional polish ---
-    tk.Label(wrap, text="OPTIONAL: AI POLISH", bg=BG, fg=ACCENT,
-             font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(20, 2))
-    tk.Label(wrap, text="Tidies filler words, punctuation and casing. It's fast. If you're on Gemini, your free",
-             bg=BG, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w")
-    polish = tk.Frame(wrap, bg=BG)
-    polish.pack(anchor="w", pady=(0, 0))
-    tk.Label(polish, text="Google Gemini key", bg=BG, fg=ACCENT, cursor="hand2",
-             font=("Segoe UI", 9, "underline")).pack(side="left")
-    tk.Label(polish, text=" already does this (same key as transcription), or go fully offline with ",
-             bg=BG, fg=MUTED, font=("Segoe UI", 9)).pack(side="left")
-    tk.Label(polish, text="Ollama", bg=BG, fg=ACCENT, cursor="hand2",
-             font=("Segoe UI", 9, "underline")).pack(side="left")
-    tk.Label(polish, text=".", bg=BG, fg=MUTED, font=("Segoe UI", 9)).pack(side="left")
-    for child in polish.winfo_children():
-        if child.cget("fg") == ACCENT:
-            url = GEMINI_URL if "Gemini" in child.cget("text") else OLLAMA_URL
-            child.bind("<Button-1>", lambda e, u=url: webbrowser.open(u))
+    def show_ready(choice):
+        cards.destroy()
+        btns.destroy()
+        if ready["view"] is not None:  # defensive: READY is built once
+            ready["view"].destroy()
+        view = ready["view"] = tk.Frame(wrap, bg=BG)
+        view.pack(fill="x", pady=(18, 0))
+        canvas.yview_moveto(0)
+        text(view, "You're ready.", fg=GOOD, size=16)
+        for line in ready_lines(cfg, choice, trial_started=trial["started"]):
+            if line in (CANCEL_LINK, TRIAL_WARNING):
+                link(view, line, portal)
+            else:
+                text(view, line, fg=FG, size=10, pady=(8, 0))
+        bottom = tk.Frame(view, bg=BG)
+        bottom.pack(fill="x", pady=(20, 0))
 
-    tk.Label(wrap, text="You can change any of this anytime in Settings → the Guide tab walks you through it.",
-             bg=BG, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w", pady=(10, 0))
+        def done():
+            result["go"] = False  # set up: no need to open Settings
+            root.destroy()
+
+        button(bottom, "Done", done, primary=True).pack(side="right")
+        tk.Label(bottom, text=done_hint(cfg), bg=BG, fg=MUTED, justify="left",
+                 wraplength=WRAP - 110, font=("Segoe UI", 9)).pack(side="left")
+
+    def choose(choice):
+        apply_choice(cfg, choice).save()
+        show_ready(choice)
+
+    # --- PipeVoice Cloud ---
+    box = card("PipeVoice Cloud", "EASIEST · 7 DAYS FREE", GOOD,
+               "Best accuracy, nothing to set up. Card needed; nothing is charged for "
+               "7 days. Then £3/month or £25/year. Cancel any time before day 7 and you "
+               "pay nothing. Your audio goes to our server to be turned into text.")
+
+    def start_trial():
+        trial["started"] = True
+        try:
+            root.attributes("-topmost", False)  # let the checkout page come forward
+        except Exception:
+            pass
+        webbrowser.open(cloud.CHECKOUT_URL)
+
+    button(box, "Start free week ↗", start_trial, primary=True).pack(anchor="w", pady=(8, 4))
+    text(box, "Keep this window open. After checkout, the page you land on has a "
+              "'Get my licence key' button: it opens your Polar account with the key. "
+              "Copy it, paste it below and press Activate.", fg=FG)
+    link(box, "Can't find your key? Open my Polar account ↗", portal)
+    text(box, "Closed this window? Right-click the PipeVoice icon by the clock → "
+              "Settings → PipeVoice Cloud.", pady=(3, 0))
+    key_row = tk.Frame(box, bg=CARD)
+    key_row.pack(anchor="w", fill="x", pady=(8, 0))
+    tk.Label(key_row, text="Licence key", bg=CARD, fg=FG,
+             font=("Segoe UI", 9)).pack(side="left")
+    key_entry = tk.Entry(key_row, show="•", width=32, bg=BG, fg=FG, insertbackground=FG,
+                         relief="flat", highlightthickness=1,
+                         highlightbackground="#3a3f52", highlightcolor=ACCENT)
+    key_entry.pack(side="left", padx=(8, 8), ipady=4)
+    activate_btn = button(key_row, "Activate", lambda: activate())
+    activate_btn.pack(side="left")
+    status = tk.Label(box, text="", bg=CARD, fg=FG, justify="left", wraplength=WRAP,
+                      font=("Segoe UI", 9))
+    free_instead = tk.Label(box, text="Or use Free mode for now", bg=CARD, fg=ACCENT,
+                            cursor="hand2", font=("Segoe UI", 9, "underline"))
+    free_instead.bind("<Button-1>", lambda e: choose("local"))
+
+    def activated(ok, message):
+        activating["now"] = False
+        if not cards.winfo_exists():
+            return  # a late answer after Free mode was chosen: keep their choice
+        if ok:
+            choose("cloud")
+            return
+        later_btn.config(state="normal")
+        activate_btn.config(state="normal")
+        free_btn.config(state="normal")
+        status.config(text=message)
+        free_instead.pack(anchor="w", pady=(3, 0))
+
+    def activate():
+        key = key_entry.get()
+        activating["now"] = True
+        later_btn.config(state="disabled")
+        activate_btn.config(state="disabled")
+        free_btn.config(state="disabled")  # one choice at a time
+        free_instead.pack_forget()
+        status.config(text="Activating…")
+        status.pack(anchor="w", pady=(6, 0))
+
+        answers: list = []
+        threading.Thread(target=_activate_in_background, args=(key, answers),
+                         daemon=True).start()
+
+        deadline = time.monotonic() + ACTIVATION_LIMIT_S
+
+        def poll():
+            nonlocal deadline
+            if answers:
+                activated(*answers[0])
+                return
+            if deadline is not None and time.monotonic() >= deadline:
+                deadline = None  # unlock once; a late answer is still handled
+                activated(False, TOO_SLOW)
+                # no retry while the first worker still runs: two activations could race
+                activate_btn.config(state="disabled")
+            root.after(100, poll)
+
+        root.after(100, poll)
+
+    # --- Free local mode ---
+    box = card("Free local mode", "FREE · NO ACCOUNT", MUTED,
+               "Free forever. Your voice is turned into text on this PC and never leaves "
+               "it. Less accurate than Cloud on fast speech.")
+    free_btn = button(box, "Use free mode", lambda: choose("local"))
+    free_btn.pack(anchor="w", pady=(8, 0))
+
+    def go():
+        if activating["now"]:
+            status.config(text="Activating… please wait")
+            return
+        result["go"] = True
+        root.destroy()
+
+    link(cards, "Advanced setup (for technical users) →", go, fg=MUTED)
+    tk.Label(cards, text="You can change any of this anytime in Settings → the Guide tab "
+                         "walks you through it.",
+             bg=BG, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w", pady=(8, 0))
 
     # --- buttons ---
     btns = tk.Frame(wrap, bg=BG)
-    btns.pack(fill="x", pady=(22, 0))
-
-    def go():
-        result["go"] = True
-        root.destroy()
+    btns.pack(fill="x", pady=(12, 0))
 
     def later():
         # An explicit choice to skip — honour it.
@@ -177,20 +364,24 @@ def show_welcome() -> bool:
         root.destroy()
 
     def dismissed():
+        if activating["now"]:
+            status.config(text="Activating… please wait")
+            return
         # Closing the window is NOT a choice to skip setup. Treating it as one
         # dropped a brand-new user straight to the tray with nothing on screen.
-        result["go"] = True
+        # On READY they are set up, so X is the same as Done.
+        result["go"] = ready["view"] is None
         root.destroy()
 
     root.protocol("WM_DELETE_WINDOW", dismissed)
 
-    tk.Button(btns, text="I'll set up later", command=later, bg=CARD, fg=FG,
-              activebackground="#262a3a", activeforeground=FG, relief="flat",
-              padx=16, pady=8, font=("Segoe UI", 9)).pack(side="left")
-    tk.Button(btns, text="Get started   →", command=go, bg=ACCENT, fg="#1a0c0d",
-              activebackground="#e8838b", relief="flat", padx=22, pady=8,
-              font=("Segoe UI", 10, "bold")).pack(side="right")
+    later_btn = tk.Button(btns, text="I'll set up later", command=later, bg=CARD, fg=FG,
+                          activebackground="#262a3a", activeforeground=FG, relief="flat",
+                          padx=16, pady=8, font=("Segoe UI", 9))
+    later_btn.pack(side="left")
 
+    root.update_idletasks()
+    fit()
     root.update_idletasks()
     w, h = root.winfo_width(), root.winfo_height()
     sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()

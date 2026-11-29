@@ -22,8 +22,11 @@ MUTED = "#94a3b8"
 ACCENT = "#e06c75"
 
 
-def maybe_show(cfg) -> None:
-    """Count this launch; once past the threshold, show the star nudge exactly once."""
+def maybe_show(cfg) -> bool:
+    """Count this launch; once past the threshold, show the star nudge exactly once.
+
+    Returns True when the dialog was shown (one nudge per launch).
+    """
     try:
         cfg.launches = int(getattr(cfg, "launches", 0) or 0) + 1
         show = (not getattr(cfg, "star_prompt_shown", False)
@@ -32,12 +35,14 @@ def maybe_show(cfg) -> None:
             cfg.star_prompt_shown = True
         cfg.save()
     except Exception:
-        return
+        return False
     if show:
         try:
             _dialog()
+            return True
         except Exception:
             pass  # headless / no Tk -> never block startup
+    return False
 
 
 def _dialog() -> None:

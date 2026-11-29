@@ -1596,8 +1596,9 @@ def main(first_run: bool = False) -> None:
           screenrec_fps_var, width=6)
 
     # --- PipeVoice Cloud ---
-    from . import cloud
-    c = card("PipeVoice Cloud", "Dictation with one licence key instead of your own API keys.")
+    from . import cloud, welcome
+    c = card("PipeVoice Cloud", "Dictation with one licence key instead of your own API keys. "
+             "7 days free (card needed), then £3/month or £25/year.")
     cloud_key_var = tk.StringVar()
     _cr = row(c, "Licence key", "Activating uses one of the 3 PCs on your key.")
     entry(_cr, cloud_key_var, width=26, show="•")
@@ -1605,15 +1606,39 @@ def main(first_run: bool = False) -> None:
     cloud_activate_btn.pack(side="left", padx=px((8, 0)))
     cloud_remove_btn = ttk.Button(_cr, text="Remove")
     cloud_remove_btn.pack(side="left", padx=px((8, 0)))
+    cloud_get_btn = ttk.Button(_cr, text="Get Cloud ↗",
+                               command=lambda: webbrowser.open(cloud.CHECKOUT_URL))
+
+    def _portal_link(text):
+        link = tk.Label(c, text=text, bg=CARD, fg=ACCENT, cursor="hand2",
+                        font=theme.font("caption"))
+        link.bind("<Button-1>", lambda e: webbrowser.open(cloud.PORTAL_URL))
+        return link
+
+    _portal_link("Where's my key? Open my Polar account ↗").pack(
+        anchor="w", padx=px(18), pady=px((0, 4)))
+    cloud_cancel_link = _portal_link("Cancel or see next charge ↗")
     cloud_status = tk.Label(c, text="Active on this PC" if cloud.has_licence() else "Not set up",
                             bg=CARD, fg=MUTED, font=theme.font("caption"),
                             wraplength=px(540), justify="left")
     cloud_status.pack(anchor="w", padx=px(18), pady=px((0, 12)))
 
+    def _cloud_sync_links():
+        if cloud.has_licence():
+            cloud_get_btn.pack_forget()
+            cloud_cancel_link.pack(anchor="w", padx=px(18), pady=px((0, 4)),
+                                   before=cloud_status)
+        else:
+            cloud_get_btn.pack(side="left", padx=px((8, 0)))
+            cloud_cancel_link.pack_forget()
+
+    _cloud_sync_links()
+
     def _cloud_done(ok, message):
         cloud_activate_btn.config(state="normal")
         cloud_remove_btn.config(state="normal")
         cloud_status.config(text=message)
+        _cloud_sync_links()
         if not ok:
             return
         cloud_key_var.set("")
@@ -1622,6 +1647,10 @@ def main(first_run: bool = False) -> None:
         disk.engine = cfg.engine = "cloud"
         disk.save()
         engine_var.set(dict(engine_opts)["cloud"])
+        k = welcome._pretty(disk.hotkey)
+        how = (f"press {k}, speak, then press {k} again." if disk.mode == "toggle"
+               else f"hold {k}, speak, then let go.")
+        cloud_status.config(text="Cloud is on. Click in any text box, " + how)
 
     def _cloud_activate():
         key = cloud_key_var.get()
@@ -1641,6 +1670,7 @@ def main(first_run: bool = False) -> None:
         if value_for(engine_var, engine_opts) == "cloud":
             engine_var.set(dict(engine_opts)[cfg.engine])
         cloud_status.config(text="Not set up")
+        _cloud_sync_links()
         # Not a daemon: closing Settings must not cut off freeing the slot.
         threading.Thread(target=cloud.deactivate, args=(state,)).start()
 

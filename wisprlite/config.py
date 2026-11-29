@@ -195,6 +195,8 @@ class Config:
     paste_default_migrated: bool = False  # one-time type -> paste move for existing installs
     launches: int = 0                 # count of app starts (for the one-time star nudge)
     star_prompt_shown: bool = False   # one-time "star us on GitHub" nudge already shown
+    cloud_offer_shown: bool = False   # one-time Cloud offer to existing users already shown
+    welcome_v2_seen: bool = False     # saw the Cloud-era welcome screen, so never gets that offer
     profiles: list = field(default_factory=list)  # per-app behaviour overrides
     # Agent MCP server (listen + transcribe). Off by default; opt-in via the tray.
     mcp_enabled: bool = False

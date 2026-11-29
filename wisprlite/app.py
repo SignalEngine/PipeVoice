@@ -2321,7 +2321,9 @@ class App:
         # One-time, dismissible "star us on GitHub" nudge (counts launches, shows once).
         try:
             from . import star_prompt
-            star_prompt.maybe_show(self.cfg)
+            if not star_prompt.maybe_show(self.cfg):  # one nudge per launch
+                from . import cloud_offer
+                cloud_offer.maybe_show(self.cfg, lambda: self.open_settings(tab="Settings"))
         except Exception:
             pass
 
@@ -2417,7 +2419,9 @@ def main() -> None:
         try:
             from . import autostart, settings, welcome
             autostart.enable()
-            config.Config.load()  # write config.json with defaults so we don't re-prompt
+            first = config.Config.load()
+            first.welcome_v2_seen = True  # a new install never gets the existing-user offer
+            first.save()  # also writes config.json so we don't re-prompt
             # show_welcome() returns True unless the user explicitly pressed
             # "I'll set up later". Closing the window is not a choice to skip —
             # treating it as one dropped a brand-new user straight to the tray
