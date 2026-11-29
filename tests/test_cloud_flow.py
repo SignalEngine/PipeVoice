@@ -543,6 +543,36 @@ def test_main_controls_are_visible_on_a_720px_screen(monkeypatch):
     drive(monkeypatch, script)
 
 
+@pytest.mark.parametrize("existing", [True, False])
+def test_the_wrong_key_view_fits_720px_and_the_header_stays_hidden(monkeypatch, existing):
+    monkeypatch.setattr(cloud, "activate", lambda key: (False, "Key not found"))
+    screen(monkeypatch, 720)
+    label, title = ((welcome.NEW_LABEL, welcome.NEW_TITLE) if existing else
+                    (welcome.INSTALL_LABEL, welcome.INSTALL_TITLE))
+    sub = welcome.NEW_SUB if existing else welcome.INSTALL_SUB
+    later = "Keep my current setup" if existing else "I'll set up later"
+
+    def gone(ui):
+        return not {label, title, sub} & set(ui.texts())
+
+    def script(ui):
+        assert not gone(ui)
+        ui.click(START)
+        assert gone(ui)
+        ui.activate("PV-BAD")
+        assert gone(ui)  # while activating
+        ui.wait_for("Key not found")
+        assert gone(ui)
+        ui.root.update()
+        assert ui.root.winfo_height() <= 640
+        for text in (START, "Activate", KEY_LINK, "Key not found", FREE_LINK,
+                     "Use free mode", "Advanced setup", later):
+            fit = fully_visible(ui, text)
+            assert fit, f"wrong key, {text}: {fit!r}"
+
+    drive(monkeypatch, script, existing=existing)
+
+
 def test_mouse_wheel_scrolls_when_the_window_is_too_short(monkeypatch):
     import tkinter as tk
 
@@ -993,7 +1023,7 @@ def test_settings_top_button_follows_the_licence(monkeypatch, licensed):
             root.update()
             buttons = {str(w.cget("text")): w for w in walk(root)
                        if w.winfo_class() == "TButton"}
-            top = buttons["Get Cloud · 7 days free"]
+            top = buttons["Get Cloud"]
             labels = [str(w.cget("text")) for w in walk(root) if isinstance(w, tk.Label)]
             assert "Already signed up? Paste your key here." in labels
             assert bool(top.winfo_manager()) is not licensed

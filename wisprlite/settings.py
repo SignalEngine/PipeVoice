@@ -729,7 +729,7 @@ def main(first_run: bool = False) -> None:
         _show_tab("Settings")  # where the licence box is
 
     # Packed by _cloud_sync_links (the Cloud card), only while there is no licence.
-    top_cloud_btn = ttk.Button(tabbar, text="Get Cloud \u00b7 7 days free",
+    top_cloud_btn = ttk.Button(tabbar, text="Get Cloud",
                                style="Accent.TButton", command=_get_cloud)
 
     # --- Settings tab: scrollable form ---
