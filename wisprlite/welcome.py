@@ -17,6 +17,7 @@ import functools
 import gc
 import logging
 import threading
+import time
 import webbrowser
 
 from . import cloud, config
@@ -30,6 +31,9 @@ MUTED = "#94a3b8"
 ACCENT = "#e06c75"
 GOOD = "#98c379"
 WRAP = 480  # px: the width long lines wrap at
+# The network timeout is per step, so it caps nothing: unlock the window after this.
+ACTIVATION_LIMIT_S = 30
+TOO_SLOW = "Activation is taking too long. Check your internet and try again."
 
 CANCEL_LINK = "Cancel or see next charge ↗"
 TRIAL_WARNING = ("Using Free mode does not cancel a Cloud trial you started. To cancel: "
@@ -99,8 +103,8 @@ def _activate_in_background(key: str, answers: list) -> None:
         log.warning("cloud activation crashed: %s", type(exc).__name__)
         ok, message = False, "Activation failed. Try again later"
     if ok:
-        # Saved here, not by the window, which can still be closed by now (the
-        # Advanced link). A fresh load keeps whatever was saved while we waited.
+        # Saved here, not by the window, which can be closed by now (the time limit
+        # unlocks it). A fresh load keeps whatever was saved while we waited.
         try:
             disk = apply_choice(config.Config.load(), "cloud")
             disk.welcome_v2_seen = True
@@ -227,10 +231,14 @@ def show_welcome() -> bool:
         text(box, desc, pady=(3, 0))
         return box
 
+    ready = {"view": None}
+
     def show_ready(choice):
         cards.destroy()
         btns.destroy()
-        view = tk.Frame(wrap, bg=BG)
+        if ready["view"] is not None:  # a late activation replaces the Free summary
+            ready["view"].destroy()
+        view = ready["view"] = tk.Frame(wrap, bg=BG)
         view.pack(fill="x", pady=(18, 0))
         canvas.yview_moveto(0)
         text(view, "You're ready.", fg=GOOD, size=16)
@@ -296,6 +304,8 @@ def show_welcome() -> bool:
         if ok:
             choose("cloud")
             return
+        if not cards.winfo_exists():
+            return  # a late failure, after Free mode was chosen
         later_btn.config(state="normal")
         activate_btn.config(state="normal")
         free_btn.config(state="normal")
@@ -316,11 +326,17 @@ def show_welcome() -> bool:
         threading.Thread(target=_activate_in_background, args=(key, answers),
                          daemon=True).start()
 
+        deadline = time.monotonic() + ACTIVATION_LIMIT_S
+
         def poll():
+            nonlocal deadline
             if answers:
                 activated(*answers[0])
-            else:
-                root.after(100, poll)
+                return
+            if deadline is not None and time.monotonic() >= deadline:
+                deadline = None  # unlock once; a late answer is still handled
+                activated(False, TOO_SLOW)
+            root.after(100, poll)
 
         root.after(100, poll)
 
@@ -332,6 +348,9 @@ def show_welcome() -> bool:
     free_btn.pack(anchor="w", pady=(8, 0))
 
     def go():
+        if activating["now"]:
+            status.config(text="Activating… please wait")
+            return
         result["go"] = True
         root.destroy()
 

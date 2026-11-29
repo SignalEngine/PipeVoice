@@ -214,6 +214,8 @@ def drive(monkeypatch, script):
             assert text in self.texts(), self.texts()
 
     def mainloop(root, n=0):
+        # an error in a button or timer callback is only printed by Tk: fail on it
+        root.report_callback_exception = lambda kind, exc, tb: failures.append(exc)
         try:
             script(UI(root))
         except BaseException as exc:  # Tk swallows nothing here, but destroy first
@@ -526,3 +528,141 @@ def test_a_crashing_activation_never_traps_the_user(monkeypatch):
         ui.click("I'll set up later")
 
     assert drive(monkeypatch, script) is False
+
+
+ADVANCED = "Advanced setup (for technical users) →"
+TOO_SLOW = "Activation is taking too long. Check your internet and try again."
+
+
+def test_advanced_waits_for_the_activation(monkeypatch):
+    import threading
+
+    release = threading.Event()
+    monkeypatch.setattr(cloud, "activate",
+                        lambda key: (release.wait(5), (False, "Key not found"))[1])
+
+    def script(ui):
+        ui.activate("PV-KEY")
+        ui.click(ADVANCED)
+        assert ui.root.winfo_exists() and "Activating… please wait" in ui.texts()
+        release.set()
+        ui.wait_for("Key not found")
+        ui.click(ADVANCED)
+
+    assert drive(monkeypatch, script) is True
+
+
+# --- the 30 s limit, against a fake slow licence server ---------------------
+
+@pytest.fixture
+def slow_server(monkeypatch):
+    """The real cloud.activate talks to this; it answers when release is set."""
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    release, reply = threading.Event(), {"code": 200}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            release.wait(10)
+            body = json.dumps({"id": "act-1"}).encode()
+            self.send_response(reply["code"])
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("WISPRLITE_POLAR_API", f"http://127.0.0.1:{server.server_port}")
+    yield release, reply
+    release.set()
+    server.shutdown()
+
+
+def test_the_limit_is_30_seconds():
+    assert welcome.ACTIVATION_LIMIT_S == 30
+
+
+def unlocked(ui):
+    return [str(ui.find(t).cget("state"))
+            for t in ("Activate", "Use free mode", "I'll set up later")] == ["normal"] * 3
+
+
+def test_a_slow_server_unlocks_the_window_then_a_late_success_still_lands(
+        monkeypatch, slow_server):
+    release, _reply = slow_server
+    monkeypatch.setattr(welcome, "ACTIVATION_LIMIT_S", 0.4)
+
+    def script(ui):
+        ui.activate("PV-KEY")
+        assert not unlocked(ui)
+        ui.wait_for(TOO_SLOW)
+        assert unlocked(ui) and FREE_LINK in ui.texts()
+        release.set()
+        ui.wait_for("You're ready.")
+        assert "Cancel or see next charge ↗" in ui.texts()
+        ui.click("Done")
+
+    assert drive(monkeypatch, script) is False
+    assert config.Config.load().engine == "cloud"
+
+
+@pytest.mark.parametrize("code, engine", [(200, "cloud"), (404, "local")])
+def test_a_late_answer_after_free_mode_was_chosen(monkeypatch, slow_server, code, engine):
+    import time
+
+    release, reply = slow_server
+    reply["code"] = code
+    monkeypatch.setattr(welcome, "ACTIVATION_LIMIT_S", 0.4)
+
+    def script(ui):
+        ui.activate("PV-KEY")
+        ui.wait_for(TOO_SLOW)
+        ui.click("Use free mode")
+        assert "You're ready." in ui.texts()
+        release.set()
+        end = time.time() + 1.5
+        while time.time() < end:  # let the late answer reach the window
+            ui.root.update()
+            time.sleep(0.02)
+        assert ui.texts().count("You're ready.") == 1 and ui.texts().count("Done") == 1
+        assert ("Cancel or see next charge ↗" in ui.texts()) is (engine == "cloud")
+
+    drive(monkeypatch, script)
+    assert config.Config.load().engine == engine
+
+
+def test_each_attempt_gets_its_own_limit(monkeypatch):
+    import threading
+    import time
+
+    release = threading.Event()
+
+    def activate(key):
+        if key == "BAD":
+            return False, "Key not found"
+        release.wait(5)
+        return False, "Key not found"
+
+    monkeypatch.setattr(cloud, "activate", activate)
+    monkeypatch.setattr(welcome, "ACTIVATION_LIMIT_S", 1.0)
+
+    def script(ui):
+        ui.activate("BAD")
+        ui.wait_for("Key not found")
+        time.sleep(0.7)
+        ui.activate("SLOW")
+        end = time.time() + 0.6  # past the first attempt's deadline, not this one's
+        while time.time() < end:
+            ui.root.update()
+            time.sleep(0.02)
+        assert "Activating…" in ui.texts() and not unlocked(ui)
+        release.set()
+        ui.wait_for("Key not found")
+
+    drive(monkeypatch, script)
