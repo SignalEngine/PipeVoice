@@ -339,14 +339,16 @@ def test_start_free_week_lets_the_browser_come_to_the_front(monkeypatch):
     assert events == [("topmost", True), ("topmost", False), ("open", cloud.CHECKOUT_URL)]
 
 
-def test_activation_that_succeeds_after_the_window_closed_still_turns_cloud_on(monkeypatch):
+def test_a_success_after_the_window_closed_never_switches_the_engine(monkeypatch):
+    # the user left without seeing Cloud turn on: their audio must not start going to it
     import threading
     import time
 
-    release = threading.Event()
+    release, finished = threading.Event(), threading.Event()
 
     def slow(key):
         release.wait(5)
+        finished.set()
         return True, "Active on this PC"
 
     monkeypatch.setattr(cloud, "activate", slow)
@@ -356,18 +358,10 @@ def test_activation_that_succeeds_after_the_window_closed_still_turns_cloud_on(m
         ui.root.destroy()
 
     drive(monkeypatch, script)
-    # something else saved while the licence server was still answering
-    other = config.Config.load()
-    other.vocabulary = "saved-meanwhile"
-    other.save()
-    assert other.engine == "gemini"
     release.set()
-    deadline = time.time() + 5
-    while config.Config.load().engine != "cloud" and time.time() < deadline:
-        time.sleep(0.02)
-    after = config.Config.load()
-    assert (after.engine, after.welcome_v2_seen, after.vocabulary) == (
-        "cloud", True, "saved-meanwhile")
+    assert finished.wait(5)
+    time.sleep(0.2)
+    assert config.Config.load().engine == "gemini"
 
 
 # --- small screens ---------------------------------------------------------
@@ -531,7 +525,7 @@ def test_a_crashing_activation_never_traps_the_user(monkeypatch):
 
 
 ADVANCED = "Advanced setup (for technical users) →"
-TOO_SLOW = "Activation is taking too long. Check your internet and try again."
+TOO_SLOW = "Still trying to reach the licence server. Wait here, or use Free mode for now."
 
 
 def test_advanced_waits_for_the_activation(monkeypatch):
@@ -615,7 +609,8 @@ def test_a_slow_server_unlocks_the_window_then_a_late_success_still_lands(
     assert config.Config.load().engine == "cloud"
 
 
-@pytest.mark.parametrize("code, engine", [(200, "cloud"), (404, "local")])
+# a late answer never overrides Free: audio must not go to Cloud unseen
+@pytest.mark.parametrize("code, engine", [(200, "local"), (404, "local")])
 def test_a_late_answer_after_free_mode_was_chosen(monkeypatch, slow_server, code, engine):
     import time
 
@@ -634,7 +629,7 @@ def test_a_late_answer_after_free_mode_was_chosen(monkeypatch, slow_server, code
             ui.root.update()
             time.sleep(0.02)
         assert ui.texts().count("You're ready.") == 1 and ui.texts().count("Done") == 1
-        assert ("Cancel or see next charge ↗" in ui.texts()) is (engine == "cloud")
+        assert "Cancel or see next charge ↗" not in ui.texts()
 
     drive(monkeypatch, script)
     assert config.Config.load().engine == engine

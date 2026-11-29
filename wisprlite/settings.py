@@ -1647,8 +1647,10 @@ def main(first_run: bool = False) -> None:
         disk.engine = cfg.engine = "cloud"
         disk.save()
         engine_var.set(dict(engine_opts)["cloud"])
-        cloud_status.config(text="Cloud is on. Click in any text box, hold "
-                                 f"{welcome._pretty(disk.hotkey)}, speak, then let go.")
+        k = welcome._pretty(disk.hotkey)
+        how = (f"press {k}, speak, then press {k} again." if disk.mode == "toggle"
+               else f"hold {k}, speak, then let go.")
+        cloud_status.config(text="Cloud is on. Click in any text box, " + how)
 
     def _cloud_activate():
         key = cloud_key_var.get()

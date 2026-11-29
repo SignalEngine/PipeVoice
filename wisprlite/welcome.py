@@ -33,7 +33,7 @@ GOOD = "#98c379"
 WRAP = 480  # px: the width long lines wrap at
 # The network timeout is per step, so it caps nothing: unlock the window after this.
 ACTIVATION_LIMIT_S = 30
-TOO_SLOW = "Activation is taking too long. Check your internet and try again."
+TOO_SLOW = "Still trying to reach the licence server. Wait here, or use Free mode for now."
 
 CANCEL_LINK = "Cancel or see next charge ↗"
 TRIAL_WARNING = ("Using Free mode does not cancel a Cloud trial you started. To cancel: "
@@ -96,21 +96,14 @@ def done_hint(cfg) -> str:
 
 def _activate_in_background(key: str, answers: list) -> None:
     """Worker thread. It must hold no Tk object: if this thread drops the last
-    reference to a closed window, Tcl aborts the whole process."""
+    reference to a closed window, Tcl aborts the whole process. It never changes the
+    engine: a late success after the user left or chose Free only saves the licence
+    (cloud.activate), so audio never goes to Cloud without the user seeing it."""
     try:
         ok, message = cloud.activate(key)
     except Exception as exc:  # always answer: the window's exits wait for this
         log.warning("cloud activation crashed: %s", type(exc).__name__)
         ok, message = False, "Activation failed. Try again later"
-    if ok:
-        # Saved here, not by the window, which can be closed by now (the time limit
-        # unlocks it). A fresh load keeps whatever was saved while we waited.
-        try:
-            disk = apply_choice(config.Config.load(), "cloud")
-            disk.welcome_v2_seen = True
-            disk.save()
-        except Exception:
-            log.exception("could not save the Cloud choice")
     answers.append((ok, message))
 
 
@@ -301,11 +294,11 @@ def show_welcome() -> bool:
 
     def activated(ok, message):
         activating["now"] = False
+        if not cards.winfo_exists():
+            return  # a late answer after Free mode was chosen: keep their choice
         if ok:
             choose("cloud")
             return
-        if not cards.winfo_exists():
-            return  # a late failure, after Free mode was chosen
         later_btn.config(state="normal")
         activate_btn.config(state="normal")
         free_btn.config(state="normal")
