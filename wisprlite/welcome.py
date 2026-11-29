@@ -13,10 +13,15 @@ down before anything else starts (same pattern as keyprompt).
 
 from __future__ import annotations
 
+import functools
+import gc
+import logging
 import threading
 import webbrowser
 
 from . import cloud, config
+
+log = logging.getLogger("wisprlite")
 
 BG = "#13151d"
 CARD = "#1b1e29"
@@ -62,8 +67,9 @@ def ready_lines(cfg, choice: str, trial_started: bool = False) -> list[str]:
     mic = ("check Windows Settings → Privacy & security → Microphone, "
            "and that PipeVoice is allowed.")
     if choice == "local":
-        lines += ["The first time you dictate, PipeVoice downloads its speech model "
-                  "(about 150 MB). That first dictation can take a minute or two.",
+        lines += ["Right after you press Done, PipeVoice downloads its speech model "
+                  "(about 150 MB) in the background. Your first dictation may wait for it, "
+                  "a minute or two.",
                   "After the download, if no words appear: " + mic]
     else:
         lines.append("If no words appear: " + mic)
@@ -77,13 +83,42 @@ def ready_lines(cfg, choice: str, trial_started: bool = False) -> list[str]:
 
 
 def done_hint(cfg) -> str:
-    """The line next to Done. It says "hold", so toggle mode gets none."""
-    if cfg.mode == "toggle":
-        return ""
-    return ("Now open Word (or any app), click where you want to type, "
-            f"and hold {_pretty(cfg.hotkey)} while you speak.")
+    """The line next to Done."""
+    key = _pretty(cfg.hotkey)
+    how = (f"press {key}, speak, then press {key} again." if cfg.mode == "toggle"
+           else f"and hold {key} while you speak.")
+    return "Now open Word (or any app), click where you want to type, " + how
 
 
+def _activate_in_background(key: str, answers: list) -> None:
+    """Worker thread. It must hold no Tk object: if this thread drops the last
+    reference to a closed window, Tcl aborts the whole process."""
+    ok, message = cloud.activate(key)
+    if ok:
+        # Saved here, not by the window, which may be closed by now. A fresh load
+        # keeps whatever was saved while we waited.
+        try:
+            disk = apply_choice(config.Config.load(), "cloud")
+            disk.welcome_v2_seen = True
+            disk.save()
+        except Exception:
+            log.exception("could not save the Cloud choice")
+    answers.append((ok, message))
+
+
+def _free_tk_here(show):
+    """Collect the closed window's Tk objects on this thread. Left as garbage, a
+    later background thread could collect them, and Tcl then aborts the process."""
+    @functools.wraps(show)
+    def wrapper() -> bool:
+        try:
+            return show()
+        finally:
+            gc.collect()
+    return wrapper
+
+
+@_free_tk_here
 def show_welcome() -> bool:
     """Display the welcome/tutorial. Returns True to continue to Settings."""
     try:
@@ -111,8 +146,33 @@ def show_welcome() -> bool:
         except Exception:
             pass
 
-    wrap = tk.Frame(root, bg=BG, padx=34, pady=28)
-    wrap.pack()
+    # The body scrolls only when the screen is too short for it.
+    canvas = tk.Canvas(root, bg=BG, highlightthickness=0)
+    bar = tk.Scrollbar(root, orient="vertical", command=canvas.yview)
+    canvas.configure(yscrollcommand=bar.set)
+    canvas.pack(side="left")
+    wrap = tk.Frame(canvas, bg=BG, padx=34, pady=14)
+    canvas.create_window((0, 0), window=wrap, anchor="nw")
+
+    def fit(_event=None):
+        width, height = wrap.winfo_reqwidth(), wrap.winfo_reqheight()
+        view = min(height, root.winfo_screenheight() - 80)
+        canvas.config(width=width, height=view, scrollregion=(0, 0, width, height))
+        if height > view:
+            bar.pack(side="right", fill="y")
+        else:
+            bar.pack_forget()
+            canvas.yview_moveto(0)
+
+    wrap.bind("<Configure>", fit)
+
+    def wheel(event):
+        if wrap.winfo_reqheight() > canvas.winfo_height():
+            up = event.num == 4 or (event.num != 5 and event.delta > 0)
+            canvas.yview_scroll(-1 if up else 1, "units")
+
+    for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):  # 4/5: X11
+        root.bind_all(sequence, wheel)
 
     # --- header ---
     from . import branding
@@ -120,41 +180,11 @@ def show_welcome() -> bool:
     tk.Label(wrap, text="Talk faster than you type.", bg=BG, fg=FG,
              font=("Segoe UI", 13)).pack(anchor="w", pady=(2, 0))
     tk.Label(wrap, text="Push-to-talk voice typing for Windows — your words land in any app.",
-             bg=BG, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w", pady=(3, 18))
-
-    # --- how it works ---
-    tk.Label(wrap, text="HOW IT WORKS", bg=BG, fg=ACCENT,
-             font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(0, 4))
-    steps = [
-        ("1", "Hold your hotkey", "default: Ctrl + \\"),
-        ("2", "Talk", "just say what you want typed"),
-        ("3", "Release", "your words type wherever the cursor is"),
-    ]
-    for n, title, sub in steps:
-        row = tk.Frame(wrap, bg=BG)
-        row.pack(anchor="w", fill="x", pady=3)
-        tk.Label(row, text=f" {n} ", bg=CARD, fg=ACCENT,
-                 font=("Consolas", 10, "bold")).pack(side="left")
-        tk.Label(row, text=f"  {title}", bg=BG, fg=FG,
-                 font=("Segoe UI", 10, "bold")).pack(side="left")
-        tk.Label(row, text=f"  — {sub}", bg=BG, fg=MUTED,
-                 font=("Segoe UI", 9)).pack(side="left")
-
-    # The other hotkeys. Nobody finds a feature whose shortcut lives only in
-    # Settings, so name them on the first screen anyone sees.
-    tk.Label(wrap, text="MORE SHORTCUTS", bg=BG, fg=ACCENT,
-             font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(14, 4))
-    for combo, what in hotkey_rows(cfg):
-        row = tk.Frame(wrap, bg=BG)
-        row.pack(anchor="w", fill="x", pady=2)
-        tk.Label(row, text=f" {combo} ", bg=CARD, fg=FG,
-                 font=("Consolas", 9, "bold")).pack(side="left")
-        tk.Label(row, text=f"  {what}", bg=BG, fg=MUTED,
-                 font=("Segoe UI", 9)).pack(side="left")
+             bg=BG, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w", pady=(3, 6))
 
     # Everything below here is swapped for the READY step after a choice.
     cards = tk.Frame(wrap, bg=BG)
-    cards.pack(fill="x", pady=(16, 0))
+    cards.pack(fill="x")
     trial = {"started": False}
 
     def text(parent, value, fg=MUTED, size=9, **pack):
@@ -197,6 +227,7 @@ def show_welcome() -> bool:
         btns.destroy()
         view = tk.Frame(wrap, bg=BG)
         view.pack(fill="x", pady=(18, 0))
+        canvas.yview_moveto(0)
         text(view, "You're ready.", fg=GOOD, size=16)
         for line in ready_lines(cfg, choice, trial_started=trial["started"]):
             if line in (CANCEL_LINK, TRIAL_WARNING):
@@ -211,10 +242,8 @@ def show_welcome() -> bool:
             root.destroy()
 
         button(bottom, "Done", done, primary=True).pack(side="right")
-        hint = done_hint(cfg)
-        if hint:
-            tk.Label(bottom, text=hint, bg=BG, fg=MUTED, justify="left",
-                     wraplength=WRAP - 110, font=("Segoe UI", 9)).pack(side="left")
+        tk.Label(bottom, text=done_hint(cfg), bg=BG, fg=MUTED, justify="left",
+                 wraplength=WRAP - 110, font=("Segoe UI", 9)).pack(side="left")
 
     def choose(choice):
         apply_choice(cfg, choice).save()
@@ -228,6 +257,10 @@ def show_welcome() -> bool:
 
     def start_trial():
         trial["started"] = True
+        try:
+            root.attributes("-topmost", False)  # let the checkout page come forward
+        except Exception:
+            pass
         webbrowser.open(cloud.CHECKOUT_URL)
 
     button(box, "Start free week ↗", start_trial, primary=True).pack(anchor="w", pady=(8, 4))
@@ -254,8 +287,6 @@ def show_welcome() -> bool:
     free_instead.bind("<Button-1>", lambda e: choose("local"))
 
     def activated(ok, message):
-        if not cards.winfo_exists():
-            return
         if ok:
             choose("cloud")
             return
@@ -272,14 +303,17 @@ def show_welcome() -> bool:
         status.config(text="Activating…")
         status.pack(anchor="w", pady=(6, 0))
 
-        def work():
-            answer = cloud.activate(key)
-            try:
-                root.after(0, lambda: activated(*answer))
-            except (RuntimeError, tk.TclError):
-                pass  # the window was closed while we waited
+        answers: list = []
+        threading.Thread(target=_activate_in_background, args=(key, answers),
+                         daemon=True).start()
 
-        threading.Thread(target=work, daemon=True).start()
+        def poll():
+            if answers:
+                activated(*answers[0])
+            else:
+                root.after(100, poll)
+
+        root.after(100, poll)
 
     # --- Free local mode ---
     box = card("Free local mode", "FREE · NO ACCOUNT", MUTED,
@@ -318,6 +352,8 @@ def show_welcome() -> bool:
               activebackground="#262a3a", activeforeground=FG, relief="flat",
               padx=16, pady=8, font=("Segoe UI", 9)).pack(side="left")
 
+    root.update_idletasks()
+    fit()
     root.update_idletasks()
     w, h = root.winfo_width(), root.winfo_height()
     sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()

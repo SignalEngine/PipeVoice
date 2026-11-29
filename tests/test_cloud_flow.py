@@ -117,7 +117,10 @@ def test_ready_toggle_wording():
 
 def test_ready_model_line_and_mic_line_by_choice():
     local, cld = ready("local"), ready("cloud")
-    assert "about 150 MB" in local and "about 150 MB" not in cld
+    assert ("Right after you press Done, PipeVoice downloads its speech model (about 150 MB) "
+            "in the background. Your first dictation may wait for it, a minute or two.") in local
+    assert "about 150 MB" not in cld
+    assert "The first time you dictate" not in local
     assert "After the download, if no words appear:" in local
     assert "If no words appear:" in cld and "After the download" not in cld
     assert "tray icon shows progress" not in local
@@ -136,11 +139,13 @@ def test_ready_trial_warning_only_for_free_mode_after_checkout():
     assert warning not in ready("cloud", trial=True)
 
 
-def test_done_hint_is_never_wrong_for_toggle_mode():
+def test_done_hint_matches_the_mode():
     assert welcome.done_hint(config.Config(hotkey="f9", mode="ptt")) == (
         "Now open Word (or any app), click where you want to type, "
         "and hold F9 while you speak.")
-    assert welcome.done_hint(config.Config(mode="toggle")) == ""
+    assert welcome.done_hint(config.Config(hotkey="f9", mode="toggle")) == (
+        "Now open Word (or any app), click where you want to type, "
+        "press F9, speak, then press F9 again.")
 
 
 # --- the real window -------------------------------------------------------
@@ -233,8 +238,9 @@ def test_cards_view(monkeypatch):
         texts = ui.texts()
         for want in ("PipeVoice Cloud", " EASIEST · 7 DAYS FREE ", "Free local mode",
                      " FREE · NO ACCOUNT ", "Advanced setup (for technical users) →",
-                     "I'll set up later", "HOW IT WORKS", "MORE SHORTCUTS"):
+                     "I'll set up later"):
             assert want in texts, (want, texts)
+        assert "HOW IT WORKS" not in texts and "MORE SHORTCUTS" not in texts
         assert not any("CHOOSE YOUR ENGINE" in t or "AI POLISH" in t for t in texts)
         assert FREE_LINK not in texts
         ui.click("Start free week ↗")
@@ -307,3 +313,163 @@ def test_successful_activation_reaches_ready_on_cloud(monkeypatch):
 
     assert drive(monkeypatch, script) is False
     assert config.Config.load().engine == "cloud"
+
+
+def test_start_free_week_lets_the_browser_come_to_the_front(monkeypatch):
+    # Xvfb has no window manager to report -topmost back, so watch the calls
+    import tkinter as tk
+
+    events = []
+    real = tk.Wm.wm_attributes
+
+    def spy(self, *args, **kwargs):
+        if args[:1] == ("-topmost",) and len(args) == 2:
+            events.append(("topmost", args[1]))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(tk.Wm, "attributes", spy)
+
+    def script(ui):
+        monkeypatch.setattr("webbrowser.open", lambda url: events.append(("open", url)))
+        ui.click("Start free week ↗")
+
+    drive(monkeypatch, script)
+    assert events == [("topmost", True), ("topmost", False), ("open", cloud.CHECKOUT_URL)]
+
+
+@pytest.mark.parametrize("leave", ["later", "close"])
+def test_activation_that_succeeds_after_the_window_closed_still_turns_cloud_on(
+        monkeypatch, leave):
+    import threading
+    import time
+
+    release = threading.Event()
+
+    def slow(key):
+        release.wait(5)
+        return True, "Active on this PC"
+
+    monkeypatch.setattr(cloud, "activate", slow)
+
+    def script(ui):
+        ui.activate("PV-GOOD")
+        if leave == "later":
+            ui.click("I'll set up later")
+        else:
+            ui.root.tk.call(ui.root.protocol("WM_DELETE_WINDOW"))
+
+    drive(monkeypatch, script)
+    # something else saved while the licence server was still answering
+    other = config.Config.load()
+    other.vocabulary = "saved-meanwhile"
+    other.save()
+    assert other.engine == "gemini"
+    release.set()
+    deadline = time.time() + 5
+    while config.Config.load().engine != "cloud" and time.time() < deadline:
+        time.sleep(0.02)
+    after = config.Config.load()
+    assert (after.engine, after.welcome_v2_seen, after.vocabulary) == (
+        "cloud", True, "saved-meanwhile")
+
+
+# --- small screens ---------------------------------------------------------
+
+def screen(monkeypatch, height):
+    import tkinter as tk
+
+    monkeypatch.setattr(tk.Misc, "winfo_screenheight", lambda self: height)
+
+
+def fully_visible(ui, text):
+    widget = ui.find(text)
+    bottom = widget.winfo_rooty() - ui.root.winfo_rooty() + widget.winfo_height()
+    return bottom <= ui.root.winfo_height()
+
+
+def test_main_controls_are_visible_on_a_720px_screen(monkeypatch):
+    screen(monkeypatch, 720)
+
+    def script(ui):
+        ui.root.update()
+        assert ui.root.winfo_height() <= 640
+        for text in ("Start free week ↗", "Activate", "Use free mode",
+                     "Advanced setup (for technical users) →"):
+            assert fully_visible(ui, text), text
+        ui.click("Use free mode")
+        ui.root.update()
+        assert ui.root.winfo_height() <= 640
+        assert fully_visible(ui, "Done")
+
+    drive(monkeypatch, script)
+
+
+def test_mouse_wheel_scrolls_when_the_window_is_too_short(monkeypatch):
+    import tkinter as tk
+
+    screen(monkeypatch, 480)
+
+    def script(ui):
+        ui.root.update()
+        canvas = next(w for w in ui.widgets() if isinstance(w, tk.Canvas))
+        assert ui.root.winfo_height() == 400
+        assert canvas.yview()[0] == 0
+        target = ui.find("PipeVoice Cloud")
+        target.event_generate("<MouseWheel>", delta=-120, when="now")  # Windows
+        ui.root.update()
+        down = canvas.yview()[0]
+        assert down > 0
+        target.event_generate("<MouseWheel>", delta=120, when="now")
+        ui.root.update()
+        assert canvas.yview()[0] < down
+
+    drive(monkeypatch, script)
+
+
+CLOSE_THEN_THREADS = """
+import gc, sys, threading, time
+sys.path[:0] = [sys.argv[1], sys.argv[1] + "/tests"]
+from uistub import install_platform_stubs
+install_platform_stubs()
+import tkinter as tk
+from wisprlite import cloud, welcome
+
+release = threading.Event()
+cloud.activate = lambda key: (release.wait(10), (False, "Key not found"))[1]
+
+def walk(widget):
+    for child in widget.winfo_children():
+        yield child
+        yield from walk(child)
+
+def user(root, n=0):
+    root.update()
+    buttons = {w.cget("text"): w for w in walk(root) if isinstance(w, tk.Button)}
+    buttons["Activate"].invoke()
+    buttons["I'll set up later"].invoke()
+
+tk.Misc.mainloop = user
+welcome.show_welcome()
+release.set()                      # the activation thread finishes after the window
+time.sleep(0.5)
+later = threading.Thread(target=gc.collect)   # any later thread may collect garbage
+later.start()
+later.join()
+print("survived")
+"""
+
+
+def test_closing_the_welcome_mid_activation_does_not_abort_the_app(tmp_path):
+    # In a child process: the failure is Tcl aborting the whole interpreter.
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    if not os.environ.get("DISPLAY") and sys.platform != "win32":
+        pytest.skip("no display")
+    done = subprocess.run(
+        [sys.executable, "-c", CLOSE_THEN_THREADS, str(Path(__file__).resolve().parents[1])],
+        capture_output=True, text=True, timeout=60,
+        env={**os.environ, "APPDATA": str(tmp_path)})
+    assert (done.returncode, done.stdout.strip()) == (0, "survived"), done.stderr[-800:]
