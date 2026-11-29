@@ -76,3 +76,23 @@ def test_checkout_and_portal_links():
     assert cloud.FOUNDER_URL.startswith("https://buy.polar.sh/")
     assert cloud.CHECKOUT_URL != cloud.FOUNDER_URL
     assert cloud.PORTAL_URL.startswith("https://polar.sh/")
+
+
+def test_a_new_install_that_saw_the_welcome_never_gets_the_offer(monkeypatch):
+    import tkinter as tk
+
+    from uistub import install_platform_stubs
+
+    install_platform_stubs()
+    try:
+        tk.Tk().destroy()
+    except tk.TclError:
+        pytest.skip("no display")
+    # on open, so the flag is already on disk while the window is up
+    seen = []
+    monkeypatch.setattr(tk.Misc, "mainloop",
+                        lambda self, n=0: (seen.append(config.Config.load().welcome_v2_seen),
+                                           self.destroy()))
+    welcome.show_welcome()
+    assert seen == [True]
+    assert cloud_offer.should_show(config.Config.load(), False) is False

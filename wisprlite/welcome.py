@@ -60,6 +60,12 @@ def show_welcome() -> bool:
 
     result = {"go": False}
     cfg = config.Config.load()
+    # A new install: the one-time Cloud offer is only for people from before this.
+    cfg.welcome_v2_seen = True
+    try:
+        cfg.save()
+    except Exception:
+        pass  # an unwritable config must not hide the welcome window
 
     root = tk.Tk()
     root.title("Welcome to Pipevoice")
