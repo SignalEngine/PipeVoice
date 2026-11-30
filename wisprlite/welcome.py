@@ -38,7 +38,7 @@ ON_ACCENT = "#1a0c0d"
 # The window in effective pixels (theme.px scales them). It grows taller when needed.
 WIDTH, HEIGHT = 720, 600
 SIDE, TOP, BOTTOM, GAP = 48, 40, 32, 28
-KEY_BOX_TOP = 24  # top padding once the key box is open and the header is hidden
+KEY_BOX_TOP = 16  # top padding once the key box is open and the header is hidden
 CARD_GAP, CARD_PAD, INNER, BUTTON_H = 16, 24, 12, 44
 WRAP = WIDTH - 2 * SIDE
 CARD_WRAP = (WRAP - CARD_GAP) // 2 - 2 * (CARD_PAD + 2)  # 2: the card's border
