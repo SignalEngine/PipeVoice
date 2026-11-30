@@ -86,14 +86,15 @@ def apply_choice(cfg, choice: str):
     return cfg
 
 
-def ready_lines(cfg, choice: str, trial_started: bool = False) -> list[str]:
+def ready_lines(cfg, choice: str, trial_started: bool = False,
+                was_local: bool = False) -> list[str]:
     """The READY step's text. choice is "cloud" or "local"."""
     key = _pretty(cfg.hotkey)
     how = (f"Press {key}, speak, then press {key} again." if cfg.mode == "toggle"
            else f"Hold {key}, speak, then let go.")
     mode = "PipeVoice Cloud" if choice == "cloud" else "Free mode"
     lines = [f"You're on {mode}.", f"Click in any text box. {how}"]
-    if choice == "local":
+    if choice == "local" and not was_local:  # Free mode users already have the model
         lines.append("The first time, PipeVoice downloads its speech model (150 MB, "
                      "a minute or two).")
     lines += ["No words? Allow the microphone in Windows Settings → Privacy & security.",
@@ -101,8 +102,7 @@ def ready_lines(cfg, choice: str, trial_started: bool = False) -> list[str]:
     if choice == "cloud":
         if trial_started:
             end = datetime.date.today() + datetime.timedelta(days=7)
-            lines.append(f"Your free week ends on {end.day} {end:%B}. "
-                         "Nothing is charged before then.")
+            lines.append(f"If you just started your free week, it ends on {end.day} {end:%B}.")
         lines.append(CANCEL_LINK)
     elif trial_started:
         lines.append(TRIAL_WARNING)
@@ -156,6 +156,7 @@ def show_welcome(existing: bool = False) -> bool:
 
     result = {"go": False}
     cfg = config.Config.load()
+    was_local = cfg.engine == "local"  # before any choice changes it
     # Whoever sees this window is never shown it again as an updater.
     cfg.welcome_v2_seen = True
     try:
@@ -298,7 +299,8 @@ def show_welcome(existing: bool = False) -> bool:
         view = ready["view"] = region(1, sticky="new", pady=(px(TOP), 0))
         canvas.yview_moveto(0)
         text(view, "You're ready.", fg=GOOD, role="title")
-        for line in ready_lines(cfg, choice, trial_started=trial["started"]):
+        for line in ready_lines(cfg, choice, trial_started=trial["started"],
+                                was_local=was_local):
             if line in (CANCEL_LINK, TRIAL_WARNING):
                 link(view, line, portal, pady=px((12, 0)))
             else:
@@ -321,9 +323,11 @@ def show_welcome(existing: bool = False) -> bool:
         show_ready(choice)
 
     # --- PipeVoice Cloud ---
-    top, bottom = card(0, "7 DAYS FREE", ACCENT, "PipeVoice Cloud", accent=True)
     licensed = cloud.has_licence()  # already a subscriber: nothing to buy or paste
-    say(top, "Best accuracy. Nothing to set up. Then £3 a month or £25 a year.")
+    badge, badge_color = ("ACTIVE", GOOD) if licensed else ("7 DAYS FREE", ACCENT)
+    top, bottom = card(0, badge, badge_color, "PipeVoice Cloud", accent=True)
+    price = "" if licensed else " Then £3 a month or £25 a year."
+    say(top, "Best accuracy. Nothing to set up." + price)
     if not licensed:
         say(top, "Card needed. Nothing is charged for 7 days. Cancel any time.",
             fg=MUTED, role="caption", gap=4)

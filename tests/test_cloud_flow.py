@@ -92,6 +92,26 @@ def test_ready_model_line_by_choice_and_mic_line():
         assert "No words? Allow the microphone in Windows Settings → Privacy & security." in text
 
 
+MODEL_LINE = "The first time, PipeVoice downloads its speech model (150 MB, a minute or two)."
+
+
+def test_ready_skips_the_model_line_for_someone_already_on_free_mode():
+    assert MODEL_LINE not in welcome.ready_lines(config.Config(), "local", was_local=True)
+    assert MODEL_LINE in welcome.ready_lines(config.Config(), "local", was_local=False)
+
+
+@pytest.mark.parametrize("engine, button, shown", [
+    ("local", "Keep Free mode", False), ("gemini", "Use free mode", True)])
+def test_the_window_knows_who_was_already_on_free_mode(monkeypatch, engine, button, shown):
+    config.Config(engine=engine).save()
+
+    def script(ui):
+        ui.click(button)
+        assert (MODEL_LINE in ui.texts()) is shown, ui.texts()
+
+    drive(monkeypatch, script, existing=True)
+
+
 def test_ready_cancel_link_is_cloud_only():
     assert "Cancel or see next charge ↗" in ready("cloud")
     assert "Cancel or see next charge" not in ready("local")
@@ -107,11 +127,12 @@ def test_ready_trial_end_date_comes_before_the_cancel_link(monkeypatch):
 
     monkeypatch.setattr(welcome.datetime, "date", Day)
     lines = welcome.ready_lines(config.Config(), "cloud", trial_started=True)
-    end = "Your free week ends on 6 December. Nothing is charged before then."
+    end = "If you just started your free week, it ends on 6 December."
     assert lines.index(end) < lines.index(welcome.CANCEL_LINK)
-    assert not any("free week ends" in line for line in
+    assert not any("it ends on" in line for line in
                    welcome.ready_lines(config.Config(), "cloud"))
-    assert "free week ends" not in ready("local", trial=True)
+    assert "it ends on" not in ready("local", trial=True)
+    assert not any("Nothing is charged before then" in line for line in lines)
 
 
 def test_ready_trial_warning_only_for_free_mode_after_checkout():
@@ -307,6 +328,12 @@ def test_an_active_subscriber_keeps_cloud_and_gets_no_key_box(monkeypatch, exist
     def script(ui):
         texts = ui.texts()
         assert "Cloud is already active on this PC." in texts
+        assert "ACTIVE" in texts and "7 DAYS FREE" not in texts
+        assert "Best accuracy. Nothing to set up." in texts
+        assert not any("£" in t for t in texts), texts
+        from wisprlite import welcome as w
+
+        assert str(ui.find("ACTIVE").cget("bg")) == w.GOOD
         assert ui.entries() == [] and START not in texts and "Activate" not in texts
         assert HAVE_KEY not in texts
         assert not any("Card needed" in t or "Opens checkout" in t for t in texts)
@@ -314,7 +341,7 @@ def test_an_active_subscriber_keeps_cloud_and_gets_no_key_box(monkeypatch, exist
         ui.click(label)
         texts = ui.texts()
         assert "You're on PipeVoice Cloud." in texts
-        assert not any("free week ends" in t for t in texts)
+        assert not any("it ends on" in t for t in texts)
         ui.click("Done")
 
     assert drive(monkeypatch, script, existing=existing) is False
@@ -371,7 +398,7 @@ def test_an_existing_key_opens_the_box_without_checkout_or_a_trial(monkeypatch, 
         assert ui.opened == []
         if way_out == "free":
             ui.click("Use free mode")
-            assert not any("free week ends" in t or "does not cancel" in t for t in ui.texts())
+            assert not any("it ends on" in t or "does not cancel" in t for t in ui.texts())
         elif way_out == "close":
             close_window(ui)
         else:
@@ -389,7 +416,7 @@ def test_an_existing_key_activates_with_no_trial_end_line(monkeypatch):
         ui.activate("PV-MINE")
         ui.wait_for("You're ready.")
         assert "You're on PipeVoice Cloud." in ui.texts()
-        assert not any("free week ends" in t for t in ui.texts())
+        assert not any("it ends on" in t for t in ui.texts())
         assert ui.opened == []
 
     drive(monkeypatch, script)
@@ -967,6 +994,18 @@ def run_main(monkeypatch, go=False):
     return did
 
 
+def test_welcomed_is_set_only_after_the_welcome_returns(monkeypatch):
+    config.Config(welcome_v2_seen=False).save()
+    during = []
+    monkeypatch.setattr(app, "App", lambda: type("A", (), {"run": lambda s: None})())
+    monkeypatch.setattr(app, "_setup_logging", lambda: None)
+    monkeypatch.setattr(app, "_WELCOMED", False)
+    monkeypatch.setattr(welcome, "show_welcome",
+                        lambda existing=False: during.append(app._WELCOMED))
+    app.main()
+    assert during == [False] and app._WELCOMED is True
+
+
 def test_an_updater_sees_the_welcome_once_with_the_flag_saved_first(monkeypatch):
     config.Config(welcome_v2_seen=False).save()
     assert run_main(monkeypatch) == [("welcome", True, True), "run"]
@@ -995,6 +1034,7 @@ def test_a_crashing_update_welcome_never_loops_or_blocks_the_app(monkeypatch):
     monkeypatch.setattr(welcome, "show_welcome", boom)
     app.main()
     assert did == ["run"] and config.Config.load().welcome_v2_seen is True
+    assert app._WELCOMED is False  # nobody saw it: About and the nudge behave normally
 
 
 def test_a_first_run_is_not_also_an_update(monkeypatch):
@@ -1113,7 +1153,7 @@ def test_tray_offers_cloud_only_without_a_licence(monkeypatch):
     assert item.kw["visible"](item) is False   # evaluated live, no restart
     monkeypatch.setattr("webbrowser.open", lambda url: opened.append(url))
     item.action(None, item)
-    assert opened == [{"tab": "Settings"}]     # never straight to checkout
+    assert opened == [{"tab": "Settings", "select": "cloud"}]     # never straight to checkout
 
 
 @pytest.mark.parametrize("licensed", [False, True])
@@ -1183,5 +1223,77 @@ def test_settings_top_button_follows_the_licence(monkeypatch, licensed):
     monkeypatch.setattr(tk.Misc, "mainloop", user)
     settings.main()
     gc.collect()  # on this thread, like welcome._free_tk_here
+    if failures:
+        raise failures[0]
+
+
+@pytest.mark.parametrize("route", ["tab button", "tray", "plain settings"])
+def test_get_cloud_lands_with_the_cloud_card_in_view(monkeypatch, route):
+    import gc
+    import threading
+    import time
+    import tkinter as tk
+
+    from uistub import install_platform_stubs
+
+    install_platform_stubs()
+    try:
+        tk.Tk().destroy()
+    except tk.TclError:
+        pytest.skip("no display")
+    from wisprlite import settings, updater
+
+    monkeypatch.setattr(updater, "recent_releases", lambda *a: [])
+    monkeypatch.setattr(cloud, "has_licence", lambda: False)
+    monkeypatch.setattr("webbrowser.open", lambda *a, **k: None)
+    monkeypatch.delenv("PV_TAB", raising=False)
+    monkeypatch.delenv("PV_SELECT", raising=False)
+    if route != "tab button":
+        monkeypatch.setenv("PV_TAB", "Settings")
+    if route == "tray":  # what app.open_settings(select="cloud") passes on
+        monkeypatch.setenv("PV_SELECT", "cloud")
+    before = set(threading.enumerate())
+    failures = []
+
+    def walk(widget):
+        for child in widget.winfo_children():
+            yield child
+            yield from walk(child)
+
+    def user(root, n=0):
+        def pump():
+            end = time.time() + 0.6
+            while time.time() < end:
+                root.update()
+                time.sleep(0.02)
+
+        try:
+            pump()
+            if route == "tab button":
+                next(w for w in walk(root) if w.winfo_class() == "TButton"
+                     and str(w.cget("text")) == "Get Cloud").invoke()
+                pump()
+            labels = {str(w.cget("text")): w for w in walk(root) if isinstance(w, tk.Label)}
+            title, box = labels["PipeVoice Cloud"], labels["Licence key"]
+            canvas = title
+            while not isinstance(canvas, tk.Canvas):
+                canvas = canvas.master
+            top, bottom = canvas.winfo_rooty(), canvas.winfo_rooty() + canvas.winfo_height()
+            seen = [top <= w.winfo_rooty() and w.winfo_rooty() + w.winfo_height() <= bottom
+                    for w in (title, box)]
+            if route == "plain settings":  # control: the card really is off screen
+                assert canvas.yview()[0] == 0 and not seen[1], seen
+            else:
+                assert seen == [True, True], (seen, canvas.yview())
+                assert title.winfo_rooty() - top < 80  # at the top, not just somewhere
+        except BaseException as exc:
+            failures.append(exc)
+        for thread in set(threading.enumerate()) - before:
+            thread.join(10)
+        root.destroy()
+
+    monkeypatch.setattr(tk.Misc, "mainloop", user)
+    settings.main()
+    gc.collect()
     if failures:
         raise failures[0]

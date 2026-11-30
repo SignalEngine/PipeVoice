@@ -2469,10 +2469,12 @@ def main() -> None:
             seen = config.Config.load()
             seen.welcome_v2_seen = True
             seen.save()  # before the window, so a crash cannot loop it
-            _WELCOMED = True
-            if welcome.show_welcome(existing=True):
+            go = welcome.show_welcome(existing=True)
+            _WELCOMED = True  # only once they have seen it
+            if go:
                 settings.main()
         except Exception:
+            _WELCOMED = False
             log.exception("update welcome failed")
     log.info("Pipevoice starting (engine=%s)", config.Config.load().engine)
     try:

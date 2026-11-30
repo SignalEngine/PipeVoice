@@ -101,7 +101,7 @@ class Tray:
             Item("Paused", lambda i, it: app.toggle_pause(),
                  checked=lambda it: app.paused),
             Menu.SEPARATOR,
-            Item("Get PipeVoice Cloud…", lambda i, it: app.open_settings(tab="Settings"),
+            Item("Get PipeVoice Cloud…", lambda i, it: app.open_settings(tab="Settings", select="cloud"),
                  visible=lambda it: not cloud.has_licence()),
             Item("About / What's new…", lambda i, it: app.open_about()),
             Item("Send feedback…", lambda i, it: app.open_feedback()),
