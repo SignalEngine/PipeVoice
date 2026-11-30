@@ -20,12 +20,13 @@ from .typer import apply_replacements, copy_clipboard, type_text
 
 log = logging.getLogger("wisprlite")
 
-_WELCOMED = False  # main() showed the update welcome: no About, no nudge this launch
+_WELCOMED = False  # main() showed the update welcome: no star nudge this launch
 
 
-def _after_update(welcomed: bool, pending: bool, changed: bool) -> str | None:
-    """What a launch opens after an update: "about", "toast" or nothing."""
-    if pending and not welcomed:
+def _after_update(pending: bool, changed: bool) -> str | None:
+    """What a launch opens after an update: "about", "toast" or nothing.
+    About opens after the update welcome too (James, 30 Nov: Done must open the window)."""
+    if pending:
         return "about"
     return "toast" if pending or changed else None
 
@@ -2317,7 +2318,7 @@ class App:
         try:
             from . import updater as _upd
             # take_pending always runs: it consumes the marker.
-            action = _after_update(_WELCOMED, _upd.take_pending(ver), changed)
+            action = _after_update(_upd.take_pending(ver), changed)
             if action == "about":
                 self.open_settings(tab="About")
             elif action == "toast" and not remind:

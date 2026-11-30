@@ -1042,24 +1042,21 @@ def test_a_first_run_is_not_also_an_update(monkeypatch):
     assert app._WELCOMED is False
 
 
-@pytest.mark.parametrize("welcomed, pending, changed, want", [
-    (False, True, True, "about"),
-    (True, True, True, "toast"),    # no About, the update toast stays
-    (True, True, False, "toast"),
-    (False, False, True, "toast"),
-    (True, False, True, "toast"),
-    (False, False, False, None),
-    (True, False, False, None),
+@pytest.mark.parametrize("pending, changed, want", [
+    (True, True, "about"),     # also after the update welcome: Done opens What's new
+    (True, False, "about"),
+    (False, True, "toast"),
+    (False, False, None),
 ])
-def test_after_update(welcomed, pending, changed, want):
-    assert app._after_update(welcomed, pending, changed) == want
+def test_after_update(pending, changed, want):
+    assert app._after_update(pending, changed) == want
 
 
 @pytest.mark.parametrize("unfinished, licence, pending, want", [
-    (True, False, True, ["reminder"]),
+    (True, False, True, ["about", "reminder"]),  # Done after the update welcome opens About
     (True, False, False, ["reminder"]),
-    (True, True, True, ["updated"]),     # the key was pasted in Settings meanwhile
-    (False, False, True, ["updated"]),
+    (True, True, True, ["about"]),       # the key was pasted in Settings meanwhile
+    (False, False, True, ["about"]),
 ])
 def test_one_toast_per_launch(monkeypatch, unfinished, licence, pending, want):
     import types
