@@ -344,14 +344,14 @@ def test_closing_the_splash_differs_from_choosing_to_skip():
         "'I'll set up later' must actually skip setup — the label has to be true"
     )
 
-    # And the X path must NOT skip: assert the protocol handler is wired at all.
-    import inspect
+    # And the X path must NOT skip: press the real close button.
+    tk.Misc.mainloop = press("close")
+    try:
+        outcomes["close"] = welcome.show_welcome()
+    finally:
+        tk.Misc.mainloop = real_mainloop
 
-    source = inspect.getsource(welcome.show_welcome)
-    assert 'protocol("WM_DELETE_WINDOW"' in source, (
-        "closing the window must be handled distinctly from pressing 'later'"
-    )
-    assert 'result["go"] = True' in source, (
+    assert outcomes["close"] is True, (
         "dismissing the splash must still open setup, not strand the user"
     )
 

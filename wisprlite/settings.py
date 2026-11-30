@@ -724,6 +724,24 @@ def main(first_run: bool = False) -> None:
             _w.bind("<Button-1>", lambda e, n=_name: _show_tab(n))
         _tab_w[_name] = (lbl, ul)
 
+    def _get_cloud():
+        webbrowser.open(cloud.CHECKOUT_URL)
+        _show_cloud_card()  # where the licence box is
+
+    def _show_cloud_card():
+        """The Settings tab, scrolled so the PipeVoice Cloud card is at the top."""
+        _show_tab("Settings")
+
+        def scroll():  # later: a tab shown for the first time is not laid out yet
+            root.update_idletasks()
+            _canvas.yview_moveto(cloud_card.winfo_y() / max(1, frm.winfo_reqheight()))
+
+        root.after(100, scroll)
+
+    # Packed by _cloud_sync_links (the Cloud card), only while there is no licence.
+    top_cloud_btn = ttk.Button(tabbar, text="Get Cloud",
+                               style="Accent.TButton", command=_get_cloud)
+
     # --- Settings tab: scrollable form ---
     _canvas = tk.Canvas(tab_settings, bg=BG, highlightthickness=0)
     _vbar = ttk.Scrollbar(tab_settings, orient="vertical", command=_canvas.yview)
@@ -1599,7 +1617,10 @@ def main(first_run: bool = False) -> None:
     from . import cloud, welcome
     c = card("PipeVoice Cloud", "Dictation with one licence key instead of your own API keys. "
              "7 days free (card needed), then £3/month or £25/year.")
+    cloud_card = c.master  # title and card: what _show_cloud_card scrolls to
     cloud_key_var = tk.StringVar()
+    tk.Label(c, text="Already signed up? Paste your key here.", bg=CARD, fg=MUTED,
+             font=theme.font("caption")).pack(anchor="w", padx=px(18), pady=px((12, 0)))
     _cr = row(c, "Licence key", "Activating uses one of the 3 PCs on your key.")
     entry(_cr, cloud_key_var, width=26, show="•")
     cloud_activate_btn = ttk.Button(_cr, text="Activate")
@@ -1626,10 +1647,12 @@ def main(first_run: bool = False) -> None:
     def _cloud_sync_links():
         if cloud.has_licence():
             cloud_get_btn.pack_forget()
+            top_cloud_btn.pack_forget()
             cloud_cancel_link.pack(anchor="w", padx=px(18), pady=px((0, 4)),
                                    before=cloud_status)
         else:
             cloud_get_btn.pack(side="left", padx=px((8, 0)))
+            top_cloud_btn.pack(side="right", padx=px((0, 8)))
             cloud_cancel_link.pack_forget()
 
     _cloud_sync_links()
@@ -2376,6 +2399,8 @@ def main(first_run: bool = False) -> None:
     except Exception:
         pass
     winui.dark_titlebar(root)
+    if os.getenv("PV_SELECT") == "cloud":  # the tray's "Get PipeVoice Cloud…"
+        _show_cloud_card()
     root.mainloop()
 
 

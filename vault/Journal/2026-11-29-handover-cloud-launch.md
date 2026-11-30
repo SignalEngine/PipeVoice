@@ -25,6 +25,15 @@ So (evening 29 Nov): **Cloud is sellable from the site and the 2.53.1 beta app.*
 - App: PR #131 (dictation over 2 min is split into chunks, stays on Cloud), #132 (Cloud flow), #133 (welcome fits 720 px on Windows), #134 (CI: retry Tk() once on Windows `init.tcl` read error). Tag v2.53.0 has no release (CI failed); v2.53.1 is the release.
 - hello@pipevoice.app: support address on the site, the feedback/link emails send from it, new mail is forwarded to Telegram (`pv-inbox-watch.py`, cron */5).
 
+## Done 29-30 Nov night: first screen redesign (PR #135, 2.53.2)
+
+- James approved design A on the canvas https://claude.ai/artifact/USPLcvJeMRS7Jov8jS3be8 and the built screenshots https://claude.ai/artifact/CDH6DGDMrz4R2gqygrBhMn.
+- Updating users see the Cloud/Free screen once instead of About (`welcome_v2_seen`); founder popup (`cloud_offer.py`) removed.
+- 'Get Cloud' in the Settings tab bar + 'Get PipeVoice Cloud…' in the tray, both scroll to the Cloud card; hidden once licensed.
+- 2.53.1 was turned into a draft (old screen); 2.53.2 replaces it on beta.
+- Cloud does NOT polish text: the server only does speech-to-text. Polish still needs the user's own key.
+- Known: an intermittent test crash (Tk objects freed on a background thread when Settings runs inside the app process; first run already did this). Not changed.
+
 ## Open
 
 1. James tests 2.53.1: fresh first-run screen (rename `config.json`), long Cloud dictation.

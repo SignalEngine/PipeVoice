@@ -263,6 +263,8 @@ def _bar_labels(root):
     tabbar = gear.master.master.master
     found = []
     for item in tabbar.winfo_children():
+        if item.winfo_class() != "Frame":
+            continue  # the "Get Cloud" button, not a tab
         for label in item.winfo_children()[0].winfo_children():
             if label.winfo_class() == "Label":
                 found.append((str(label.cget("text")), label))
