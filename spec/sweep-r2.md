@@ -41,7 +41,7 @@ Not changed, and why:
 - Voices editor and app profiles editor: save under the file lock, and only items changed in the form; the rest keep what is on disk now, items removed elsewhere stay removed (`config.merge_list`; tests 24, 25).
 - Other whole-list writers checked (`rg "\.voices =|\.profiles =|\.replacements ="`): Meetings word fix adds one key to a fresh load; welcome and tray write no lists; `voices.py` migration runs at load. No other editor of these lists.
 
-## Checking permission separately from starting the upload (P1)
+## Checking permission for a recording separately from starting its upload (P1)
 - `cloud_engine._send`: the route check and a fresh credential check are now the last steps before `urlopen`, after the request is built (test 32). A part already being sent when Cloud is turned off finishes; it cannot be called back. This is the smallest gap possible without a server-side check.
 
 ## Checking the engine outside the lock (P2)
