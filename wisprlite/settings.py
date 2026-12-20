@@ -1814,7 +1814,13 @@ def main(first_run: bool = False) -> None:
         threading.Thread(target=work, daemon=True).start()
 
     def _cloud_remove():
-        state = cloud.remove()
+        try:
+            state = cloud.remove()
+        except OSError as exc:
+            log.warning("licence not removed: %s", type(exc).__name__)
+            cloud_status.config(text="Could not remove the key. Try again.")
+            _cloud_draw_state()
+            return
         if cfg.engine == "cloud":
             cfg.engine = cloud.ENGINE_AFTER_REMOVE
         if value_for(engine_var, engine_opts) == "cloud":

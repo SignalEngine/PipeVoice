@@ -1402,3 +1402,17 @@ def test_an_app_started_on_a_locked_config_reads_it_when_it_can(monkeypatch):
     app._reload_config = lambda: (seen.append(1), setattr(app, "cfg", config.Config()), True)[-1]
     app._watch_config()
     assert seen == [1]
+
+
+@pytest.mark.parametrize("fault", ["read", "write"])
+def test_remove_keeps_the_licence_when_cloud_cannot_be_turned_off(monkeypatch, fault):
+    config.Config(engine="cloud").save()
+    licence()
+    cloud.start_trial()
+    if fault == "read":
+        monkeypatch.setattr(config.Config, "_read_failed", True)
+    else:
+        monkeypatch.setattr(config.Config, "save", lambda self: False)
+    with pytest.raises(OSError):
+        cloud.remove()
+    assert cloud.has_licence() and not cloud.credential().startswith("pvt_")

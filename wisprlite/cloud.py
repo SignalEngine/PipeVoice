@@ -254,13 +254,19 @@ def _polar(action: str, body: dict):
 
 
 def remove() -> dict:
-    """Forget the licence and leave the Cloud engine. Returns the old state for deactivate()."""
+    """Leave the Cloud engine and forget the licence. Returns the old state for deactivate().
+
+    The engine goes first, and OSError when it cannot be saved: a licence removed with
+    Cloud still on would move the next clips to an unfinished trial."""
     state = load()
-    clear()
     cfg = config.Config.load()
+    if cfg._read_failed:
+        raise OSError("config.json could not be read")
     if cfg.engine == "cloud":
         cfg.engine = ENGINE_AFTER_REMOVE
-        cfg.save()
+        if not cfg.save():
+            raise OSError("config.json could not be written")
+    clear()
     return state
 
 
