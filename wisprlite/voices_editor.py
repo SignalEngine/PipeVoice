@@ -210,12 +210,16 @@ def main() -> None:
         # have edited in the Settings window meanwhile.
         fresh = config.Config.load()
         fresh.voices = out
-        fresh.save()
+        if not fresh.save():   # keep the window open: closing would lose the edits
+            save_error.config(text="Could not save. Try again.")
+            return
         root.destroy()
 
     ttk.Button(footer, text="+ Add voice", command=lambda: add_card()).pack(side="left")
     ttk.Button(footer, text="Save", style="Accent.TButton", command=save).pack(side="right")
     ttk.Button(footer, text="Cancel", command=root.destroy).pack(side="right", padx=px((0, 8)))
+    save_error = tk.Label(footer, text="", bg=BG, fg=ACCENT)
+    save_error.pack(side="right", padx=px((0, 12)))
 
     root.update_idletasks()
     sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()

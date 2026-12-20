@@ -50,12 +50,28 @@ def mtime() -> float | None:
         return None
 
 
+class LicenceNotRemoved(OSError):
+    """Cloud is off, but cloud.json could not be deleted."""
+
+
+def _read_licence() -> tuple:
+    """(state, locked). A locked file (OSError after 3 tries) is not an empty one."""
+    for attempt in range(3):
+        try:
+            data = json.loads(_path().read_text(encoding="utf-8"))
+            return (data if isinstance(data, dict) else {}), False
+        except FileNotFoundError:
+            return {}, False
+        except OSError:
+            if attempt < 2:
+                time.sleep(0.05)
+        except Exception:
+            return {}, False
+    return {}, True
+
+
 def load() -> dict:
-    try:
-        data = json.loads(_path().read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+    return _read_licence()[0]
 
 
 def save(state: dict) -> None:
@@ -73,35 +89,51 @@ def routing() -> tuple:
     data = json.loads(config.CONFIG_PATH.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError("config is not an object")
-    main = data.get("engine") == "cloud"
-
     def entries(name):
         v = data.get(name)
         return [e for e in v if isinstance(e, dict)] if isinstance(v, list) else []
 
-    named = any(v.get("engine") == "cloud" for v in entries("voices"))
-    for p in entries("profiles"):
+    return data.get("engine") == "cloud", names_cloud(entries("voices"), entries("profiles"))
+
+
+def names_cloud(voices, profiles) -> bool:
+    """Does a Voice or app profile (lists of dicts) name Cloud?"""
+    named = any(isinstance(v, dict) and v.get("engine") == "cloud" for v in voices or [])
+    for p in profiles or []:
+        if not isinstance(p, dict):
+            continue
         ov = p.get("overrides")
         named = named or p.get("engine") == "cloud" or (isinstance(ov, dict) and ov.get("engine") == "cloud")
-    return main, named
+    return named
 
 
-def allowed_now(override: bool) -> bool:
-    """May a clip go to Cloud right now? override: the clip uses a Voice or app profile."""
+def allowed_now(route) -> bool:
+    """May this clip go to Cloud right now? route: settings -> engine name, as the clip resolved it.
+
+    Reads config.json read-only. Missing, locked, damaged, or a route that raises: False."""
+    from types import SimpleNamespace
     for attempt in range(3):
         try:
-            main, named = routing()
-            return named if override else main
-        except FileNotFoundError:
-            return True   # no opt-out was ever saved
+            data = json.loads(config.CONFIG_PATH.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("config is not an object")
+
+            def entries(name):
+                v = data.get(name)
+                return [e for e in v if isinstance(e, dict)] if isinstance(v, list) else []
+
+            cfg = SimpleNamespace(engine=data.get("engine"), voices=entries("voices"),
+                                  profiles=entries("profiles"))
+            return route(cfg) == "cloud"
         except Exception:
             if attempt < 2:
                 time.sleep(0.05)
-    return False   # unreadable: local keeps the words
+    return False   # unreadable or missing: local keeps the words
 
 
 def has_licence() -> bool:
-    return bool(load().get("key"))
+    state, locked = _read_licence()
+    return locked or bool(state.get("key"))   # a locked file is never "no licence"
 
 
 # --- Free trial: its own file (trial.json), never cloud.json -----------------
@@ -165,37 +197,20 @@ def start_trial() -> dict:
 
     A locked file is an OSError and never counts as an invalid one: no new ID is written then.
     """
-    with _trial_lock:
+    with _trial_lock, config.file_lock():
+        trial, _exists = _read_trial_file()
+        if trial:
+            return trial
         new = {"id": "pvt_" + secrets.token_hex(16), "used": 0, "cap": TRIAL_CAP, "ended": False,
                "warned": False, "end_notified": False, "end_shown": False}
-        for _ in range(3):
-            trial, exists = _read_trial_file()
-            if trial:
-                return trial
-            if not exists:
-                try:
-                    with open(_trial_path(), "x", encoding="utf-8") as fh:
-                        fh.write(json.dumps(new))
-                    return new
-                except FileExistsError:
-                    continue   # another process won: read its file
-            for _ in range(3):   # the other process may be mid-write
-                time.sleep(0.05)
-                trial, exists = _read_trial_file()
-                if trial:
-                    return trial
-                if not exists:
-                    break
-            else:
-                _save_trial(new)
-                return new
-        raise OSError("trial file could not be started")
+        _save_trial(new)
+        return new
 
 
 def update_trial(trial_id: str, **fields) -> None:
     """Merge fields into the trial with this ID. Never raises, never un-ends a trial."""
     try:
-        with _trial_lock:
+        with _trial_lock, config.file_lock():
             trial = load_trial()
             if not trial or trial["id"] != trial_id:
                 return
@@ -215,7 +230,10 @@ def trial_minutes(trial: dict) -> tuple:
 
 def credential() -> str:
     """The paid key, else the trial ID while the trial runs, else ''."""
-    key = load().get("key")
+    state, locked = _read_licence()
+    if locked:
+        return ""   # never the trial: the file may hold a paid key
+    key = state.get("key")
     if key:
         return key
     trial = load_trial()
@@ -264,9 +282,12 @@ def remove() -> dict:
         raise OSError("config.json could not be read")
     if cfg.engine == "cloud":
         cfg.engine = ENGINE_AFTER_REMOVE
-        if not cfg.save():
+        if not cfg.save("engine"):
             raise OSError("config.json could not be written")
-    clear()
+    try:
+        clear()
+    except OSError as exc:
+        raise LicenceNotRemoved(str(exc)) from exc
     return state
 
 

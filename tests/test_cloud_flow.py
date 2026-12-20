@@ -1831,7 +1831,7 @@ def test_a_save_that_cannot_write_says_so_and_the_card_stays_true(monkeypatch):
     config.Config(engine="local").save()
 
     def script(ui):
-        monkeypatch.setattr(config.Config, "save", lambda self: False)
+        monkeypatch.setattr(config.Config, "save", lambda self, *a: False)
         ui.click("Use Cloud")
         texts = ui.texts()
         assert "Could not save your choice. Try again." in texts
@@ -1869,7 +1869,7 @@ def test_a_choice_that_cannot_be_saved_says_so_and_can_be_tried_again(monkeypatc
     """READY promises where the audio goes, so it must not show before the choice is on disk."""
     real, broken = config.Config.save, {"on": False}
     monkeypatch.setattr(config.Config, "save",
-                        lambda self: False if broken["on"] else real(self))
+                        lambda self, *a: False if broken["on"] else real(self, *a))
     monkeypatch.setattr(cloud, "activate", lambda key: (True, "Active on this PC"))
 
     def script(ui):
@@ -1908,3 +1908,82 @@ def test_welcome_opened_on_a_locked_config_still_saves_the_choice(monkeypatch):
     drive(monkeypatch, script)
     disk = config.Config.load()
     assert (disk.engine, disk.hotkey) == ("local", "f9")
+
+
+# --- round 3 ---------------------------------------------------------------
+
+def test_settings_card_says_so_when_the_routing_read_fails_and_redraws_next_focus(monkeypatch):
+    trial_state()
+    config.Config(engine="local").save()
+    real = cloud.routing
+    MSG = "Could not read your settings. Click this window again."
+
+    def script(ui):
+        assert "Cloud is off. 30 free minutes left." in ui.texts()
+        monkeypatch.setattr(cloud, "routing", lambda: (_ for _ in ()).throw(OSError("locked")))
+        ui.root.event_generate("<FocusIn>")
+        texts = ui.texts()
+        assert MSG in texts and TRY not in texts and "Use Cloud" not in texts
+        monkeypatch.setattr(cloud, "routing", real)
+        ui.root.event_generate("<FocusIn>")
+        assert MSG not in ui.texts() and "Cloud is off. 30 free minutes left." in ui.texts()
+
+    drive_settings(monkeypatch, script)
+
+
+def test_welcome_takes_the_cloud_voice_line_from_what_it_saved_not_from_a_new_read(monkeypatch):
+    LINE = "The Voices or apps you set to Cloud still send audio to our server."
+    trial_state()
+    config.Config(engine="gemini", voices=[{"name": "V", "engine": "cloud"}]).save()
+    monkeypatch.setattr(cloud, "routing", lambda: (_ for _ in ()).throw(OSError("locked")))
+
+    def script(ui):
+        ui.click("Use free mode")
+        assert LINE in ui.texts(), ui.texts()
+
+    drive(monkeypatch, script, existing=True)
+
+
+def test_settings_remove_with_a_licence_that_cannot_be_deleted_says_cloud_is_off(monkeypatch):
+    cloud.save({"key": "PV-KEY"})
+    config.Config(engine="cloud").save()
+    monkeypatch.setattr(cloud, "clear", lambda: (_ for _ in ()).throw(PermissionError("x")))
+
+    def script(ui):
+        ui.click("Remove")
+        assert "Cloud is off, but the key could not be removed. Try again." in ui.texts()
+        assert config.Config.load().engine == "local"
+
+    drive_settings(monkeypatch, script)
+
+
+@pytest.mark.parametrize("module, button", [("voices_editor", "Save"), ("profiles", "Save")])
+def test_the_voices_and_profiles_editors_stay_open_when_the_save_fails(monkeypatch, module, button):
+    import importlib
+    import tkinter as tk
+
+    install_platform_stubs()
+    try:
+        tk.Tk().destroy()
+    except tk.TclError:
+        pytest.skip("no display")
+    mod = importlib.import_module("wisprlite." + module)
+    monkeypatch.setattr(config.Config, "save", lambda self, *a: False)
+    seen = {}
+
+    def mainloop(root, n=0):
+        def walk(w):
+            for c in w.winfo_children():
+                yield c
+                yield from walk(c)
+
+        root.update()
+        next(w for w in walk(root) if w.winfo_class() == "TButton" and str(w.cget("text")) == button).invoke()
+        root.update()
+        seen["open"] = bool(root.winfo_exists())
+        seen["texts"] = [str(w.cget("text")) for w in walk(root) if "text" in w.keys()]
+        root.destroy()
+
+    monkeypatch.setattr(tk.Misc, "mainloop", mainloop)
+    mod.main()
+    assert seen["open"] and "Could not save. Try again." in seen["texts"]

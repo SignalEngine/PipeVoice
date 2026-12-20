@@ -3,6 +3,8 @@ import json
 import urllib.error
 import urllib.request
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -21,7 +23,15 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "CONFIG_PATH", tmp_path / "config.json")
     for name in ("WISPRLITE_CLOUD_URL", "WISPRLITE_POLAR_API"):
         monkeypatch.delenv(name, raising=False)
+    config.Config(engine="cloud", starter_vocab_seeded=True, paste_default_migrated=True,
+                  meeting_hotkey_migrated=True).save()   # a missing config.json uploads nothing
     return tmp_path
+
+
+@pytest.fixture
+def no_config(isolated):
+    """These tests sync from an in-memory Config, with no config.json."""
+    config.CONFIG_PATH.unlink()
 
 
 class _Resp(io.BytesIO):
@@ -179,7 +189,7 @@ def test_activate_failures_save_nothing(monkeypatch, reply, message):
     assert not ok and message in msg and not cloud.has_licence()
 
 
-def test_sync_applies_newer_remote_and_saves_config(monkeypatch):
+def test_sync_applies_newer_remote_and_saves_config(monkeypatch, no_config):
     cfg = config.Config(vocabulary="old")
     synced(cfg, 100)
     sent = stub(monkeypatch, (200, {"data": {"vocabulary": "new", "replacements": {"a": "b"}},
@@ -191,7 +201,7 @@ def test_sync_applies_newer_remote_and_saves_config(monkeypatch):
     assert cloud.load()["synced_at"] == 200
 
 
-def test_sync_pushes_local_when_remote_is_not_newer(monkeypatch):
+def test_sync_pushes_local_when_remote_is_not_newer(monkeypatch, no_config):
     licence(synced_at=200)
     cfg = config.Config(vocabulary="mine", replacements={"x": "y"})
     sent = stub(monkeypatch, (200, {"data": {"vocabulary": "theirs"}, "updated_at": 200}),
@@ -205,7 +215,7 @@ def test_sync_pushes_local_when_remote_is_not_newer(monkeypatch):
     assert cloud.load()["synced_at"] == body["updated_at"] > 200
 
 
-def test_sync_409_keeps_local_words_and_merges_next_time(monkeypatch):
+def test_sync_409_keeps_local_words_and_merges_next_time(monkeypatch, no_config):
     cfg = config.Config(vocabulary="old")
     synced(cfg, 200)
     cfg.vocabulary = "mine"
@@ -818,7 +828,7 @@ def test_a_voice_that_used_cloud_still_gets_the_end_message(isolated):
     set_trial(used=1800, ended=True)
     app = notice_app("local")
     app._trial_notices(app._clip_engine)
-    assert len(app.notes) == 1 and config.Config.load().engine == "gemini"  # engine left alone
+    assert len(app.notes) == 1 and config.Config.load().engine == "cloud"  # engine left alone
 
 
 def test_five_minute_message_once_with_real_minutes_and_never_after_the_end(isolated):
@@ -1049,6 +1059,10 @@ def _locked(monkeypatch, target):
     monkeypatch.setattr(Path, "read_text", read_text)
 
 
+def _route(session, engine="cloud", voices=(), profiles=()):
+    return session.route(SimpleNamespace(engine=engine, voices=list(voices), profiles=list(profiles)))
+
+
 def _bare_app(app_mod, monkeypatch, engine="cloud"):
     import threading
     import types
@@ -1093,7 +1107,7 @@ def test_on_start_marks_the_session_and_a_clip_after_the_engine_changed_on_disk_
     got = _local_recorder(app)
     monkeypatch.setattr(profiles, "resolve", lambda cfg, ctx: {})
     app_mod.App._on_start(app)
-    assert app._session.override is False
+    assert _route(app._session) == "cloud"   # no Voice or profile: the main engine
     config.Config(engine="local").save()  # Settings in another process, while recording
     audio = np.full(16_000, 0.1, dtype=np.float32)
     with pytest.raises(RuntimeError) as err:
@@ -1104,7 +1118,7 @@ def test_on_start_marks_the_session_and_a_clip_after_the_engine_changed_on_disk_
     monkeypatch.setattr(profiles, "resolve", lambda cfg, ctx: {"engine": "cloud"})
     app._busy.release()
     app_mod.App._on_start(app)
-    assert app._session.override is True
+    assert app._session.route(SimpleNamespace(engine="local", voices=[], profiles=[])) == "cloud"
 
 
 def test_hands_free_clip_after_the_engine_changed_on_disk_uploads_nothing(server, monkeypatch):
@@ -1168,7 +1182,7 @@ def test_a_voice_that_names_cloud_uploads_and_a_main_engine_clip_does_not(server
     config.Config(engine="local", voices=[{"name": "V", "engine": "cloud"}]).save()
     audio = np.full(16_000, 0.1, dtype=np.float32)
     voice = cloud_engine.CloudEngine().start_session()
-    voice.override = True
+    voice.route = lambda c: next(v["engine"] for v in c.voices if v["name"] == "V")
     assert voice.finish(audio) == "hi" and len(server.requests) == 1
     main = cloud_engine.CloudEngine().start_session()
     with pytest.raises(RuntimeError, match="Cloud is off"):
@@ -1176,11 +1190,15 @@ def test_a_voice_that_names_cloud_uploads_and_a_main_engine_clip_does_not(server
     assert len(server.requests) == 1
 
 
-def test_a_locked_config_uploads_nothing_and_a_missing_one_uploads(server, monkeypatch, isolated):
+def test_a_locked_config_uploads_nothing_and_so_does_a_missing_one(server, monkeypatch, isolated):
     cloud.start_trial()
     audio = np.full(16_000, 0.1, dtype=np.float32)
-    assert transcribe(audio) == "hi" and len(server.requests) == 1  # no config.json: no opt-out
+    config.CONFIG_PATH.unlink()
+    with pytest.raises(RuntimeError, match="Cloud is off"):
+        transcribe(audio)
+    assert server.requests == []
     config.Config(engine="cloud").save()
+    assert transcribe(audio) == "hi" and len(server.requests) == 1
     _locked(monkeypatch, config.CONFIG_PATH)
     app, got = fallback_app()
     with pytest.raises(RuntimeError, match="Cloud is off") as err:
@@ -1373,11 +1391,10 @@ def test_a_failed_warm_up_is_tried_again_after_the_next_clip(isolated):
     assert tries == ["local", "local"]
 
 
-def test_save_returns_whether_it_wrote(isolated):
+def test_save_returns_whether_it_wrote(isolated, monkeypatch):
     assert config.Config().save() is True
-    cfg = config.Config()
-    cfg._read_failed = True
-    assert cfg.save() is False
+    _locked(monkeypatch, config.CONFIG_PATH)   # unreadable file: nothing is written
+    assert config.Config().save() is False
 
 
 def test_a_lock_after_the_first_read_never_replaces_a_valid_trial(isolated, monkeypatch):
@@ -1412,7 +1429,7 @@ def test_remove_keeps_the_licence_when_cloud_cannot_be_turned_off(monkeypatch, f
     if fault == "read":
         monkeypatch.setattr(config.Config, "_read_failed", True)
     else:
-        monkeypatch.setattr(config.Config, "save", lambda self: False)
+        monkeypatch.setattr(config.Config, "save", lambda self, *a: False)
     with pytest.raises(OSError):
         cloud.remove()
     assert cloud.has_licence() and not cloud.credential().startswith("pvt_")

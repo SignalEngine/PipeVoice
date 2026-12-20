@@ -339,13 +339,14 @@ def show_welcome(existing: bool = False) -> bool:
         nonlocal on_trial, cfg
         if cfg._read_failed:  # this window opened while the file was locked
             cfg = config.Config.load()
-        if not apply_choice(cfg, choice).save():  # READY says where the audio goes: only when it is true
+        if cfg._read_failed or not apply_choice(cfg, choice).save("engine"):  # READY says where the audio goes: only when it is true
             save_error.pack(side="left", padx=px((12, 0)))
             fit()
             return
         on_trial = trial
-        try:  # Free mode leaves a Voice or app that names Cloud sending audio
-            ready["cloud_voices"] = choice == "local" and cloud.routing()[1] and cloud.has_access()
+        try:  # Free mode leaves a Voice or app that names Cloud sending audio (from what was just saved)
+            ready["cloud_voices"] = (choice == "local" and cloud.names_cloud(cfg.voices, cfg.profiles)
+                                     and cloud.has_access())
         except Exception:
             ready["cloud_voices"] = False
         show_ready(choice)

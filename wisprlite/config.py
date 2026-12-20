@@ -7,6 +7,7 @@ and are never written to disk.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import logging
@@ -33,6 +34,45 @@ def config_dir() -> Path:
 
 
 CONFIG_PATH = config_dir() / "config.json"
+
+
+@contextlib.contextmanager
+def file_lock():
+    """Cross-process lock for read-modify-write of the files in the config dir.
+
+    Never deleted. Tries for 2 s, then OSError."""
+    fh = open(config_dir() / "pipevoice.lock", "a+b")
+    try:
+        deadline = time.monotonic() + 2.0
+        while True:
+            try:
+                if sys.platform == "win32":
+                    import msvcrt
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise OSError("config lock is busy")
+                time.sleep(0.02)
+        try:
+            yield
+        finally:
+            try:
+                if sys.platform == "win32":
+                    import msvcrt
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+    finally:
+        fh.close()
 
 
 def _load_env() -> None:
@@ -240,6 +280,7 @@ class Config:
         self.meeting_retention_sessions = int(value)
 
     _read_failed = False   # no annotation: a plain attribute, not a dataclass field
+    _base = None           # the settings as last read or written; save() writes only what differs
 
     @classmethod
     def load(cls) -> "Config":
@@ -250,11 +291,15 @@ class Config:
                 try:
                     text = CONFIG_PATH.read_text(encoding="utf-8")
                     break
+                except UnicodeDecodeError:
+                    text = ""   # damaged content, not a locked file
+                    break
                 except OSError:
                     if attempt < 2:
                         time.sleep(0.05)
             else:
-                cfg._read_failed = True   # defaults to look at, never to save
+                cfg._read_failed = True   # defaults to look at; save() keeps the disk values
+                cfg._base = asdict(cfg)
                 logging.getLogger("wisprlite").warning("config.json could not be read")
                 return cfg
         if text is not None:
@@ -271,6 +316,7 @@ class Config:
                         except (TypeError, ValueError):
                             continue
                         setattr(cfg, k, v)
+                cfg._base = asdict(cfg)   # before the migrations, so they count as changes
             except Exception:
                 pass
             # An existing install has never seen the starter vocabulary, and the
@@ -357,16 +403,45 @@ class Config:
                 "starter vocabulary could not be applied", exc_info=True)
             return False
 
-    def save(self) -> bool:
-        """True when the file was written; False when refused or failed."""
-        if self._read_failed:
-            logging.getLogger("wisprlite").warning("config not saved: the file could not be read")
-            return False
+    def save(self, *always: str) -> bool:
+        """True when the file was written; False when it failed.
+
+        Writes only the fields that differ from what was read (or are named in
+        `always`); the rest keep the value on disk, so an old copy of the settings
+        cannot undo what another window saved."""
         try:
-            tmp = CONFIG_PATH.with_suffix(".tmp")
-            tmp.write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
-            os.replace(tmp, CONFIG_PATH)
-            return True
+            with file_lock():
+                disk = None
+                if CONFIG_PATH.exists():
+                    text = None
+                    for attempt in range(3):
+                        try:
+                            text = CONFIG_PATH.read_text(encoding="utf-8")
+                            break
+                        except UnicodeDecodeError:
+                            break   # damaged: rewritten whole
+                        except OSError:
+                            if attempt == 2:
+                                logging.getLogger("wisprlite").warning("config not saved: the file could not be read")
+                                return False
+                            time.sleep(0.05)
+                    try:
+                        disk = json.loads(text) if text is not None else None
+                    except ValueError:
+                        disk = None
+                    if not isinstance(disk, dict):
+                        disk = None
+                mine = asdict(self)
+                if self._base is None or disk is None:
+                    out = mine
+                else:
+                    out = {k: (v if k in always or k not in disk or v != self._base.get(k) else disk[k])
+                           for k, v in mine.items()}
+                tmp = CONFIG_PATH.with_suffix(".tmp")
+                tmp.write_text(json.dumps(out, indent=2), encoding="utf-8")
+                os.replace(tmp, CONFIG_PATH)
+                self._base = mine
+                return True
         except Exception:
             return False
 

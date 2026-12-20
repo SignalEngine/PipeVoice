@@ -282,6 +282,15 @@ class App:
         value = self._active.get(key, getattr(self.cfg, key))
         return "paste" if key == "output_mode" and value == "type" else value
 
+    @staticmethod
+    def _clip_route(voice, ctx):
+        """settings -> engine name for ONE clip, resolved from its own Voice or app, as _on_start does."""
+        def route(c):
+            from . import profiles, voices
+            active = voices.resolve(c, voice) if voice else profiles.resolve(c, dict(ctx))
+            return active.get("engine") or c.engine
+        return route
+
     def _prewarm(self) -> None:
         def work():
             try:
@@ -650,8 +659,8 @@ class App:
         try:
             engine = self._get_engine(self._active.get("engine"))
             self._session = engine.start_session(on_partial=self.overlay.set_text)
-            if hasattr(self._session, "override"):   # Cloud: does this clip follow the main engine?
-                self._session.override = bool(self._active.get("engine"))
+            if hasattr(self._session, "route"):   # Cloud: decide from the clip's own Voice / profile
+                self._session.route = self._clip_route(voice, dict(self._fg_ctx))
         except Exception as exc:
             self._session = None
             log.exception("could not start session (engine=%s)", self._active.get("engine") or self.cfg.engine)
@@ -888,8 +897,13 @@ class App:
 
     # ---- tray actions -----------------------------------------------------
     def set_engine(self, name: str) -> None:
+        old = self.cfg.engine
         self.cfg.engine = name
-        self.cfg.save()
+        if not self.cfg.save("engine"):
+            self.cfg.engine = old   # the choice was not saved: do not pretend
+            self.tray.update()
+            self._fail("Could not save your choice. Try again.")
+            return
         self.tray.update()
         self._prewarm()
 
@@ -1987,8 +2001,6 @@ class App:
             try:
                 engine = self._get_engine()
                 self._session = engine.start_session(on_partial=self.overlay.set_text)
-                if hasattr(self._session, "override"):
-                    self._session.override = False
             except Exception as exc:
                 self._fail(str(exc))
                 return {"status": "error", "text": "", "error": str(exc)}
@@ -2172,9 +2184,21 @@ class App:
             self._fail(f"autostart: {exc}")
         self.tray.update()
 
+    _trial_notice_lock = threading.Lock()
+
     def _trial_notices(self, clip_engine) -> None:
         """After a clip: leave Cloud when the free minutes are gone, tell the user once,
-        and warm the local model before that happens. Never raises."""
+        and warm the local model before that happens. Never raises.
+
+        One at a time: a second clip that ends meanwhile skips, so the user gets one message."""
+        if not App._trial_notice_lock.acquire(blocking=False):
+            return
+        try:
+            self._trial_notices_locked(clip_engine)
+        finally:
+            App._trial_notice_lock.release()
+
+    def _trial_notices_locked(self, clip_engine) -> None:
         try:
             from . import cloud
             trial = cloud.load_trial()
@@ -2188,7 +2212,7 @@ class App:
                     # Settings may have just saved another engine, or a paid key.
                     if fresh.engine == "cloud" and not cloud.has_licence():
                         fresh.engine = "local"
-                        fresh.save()
+                        fresh.save("engine")
                         self.cfg.engine = "local"
                         self.tray.update()
                         self._prewarm()

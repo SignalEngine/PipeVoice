@@ -1661,16 +1661,12 @@ def main(first_run: bool = False) -> None:
         None (and the form and cfg left alone) when the file does not say what we wrote."""
         disk = config.Config.load()
         disk.engine = name
-        ok = disk.save()
-        if ok:
-            try:
-                ok = cloud.routing()[0] == (name == "cloud")
-            except Exception:
-                ok = False
-        if not ok:
+        if not disk.save("engine"):
             cloud_status.config(text="Could not save your choice. Try again.")
             return None
         cfg.engine = name
+        if cfg._base is not None:
+            cfg._base["engine"] = name   # on disk already: not a change this window must write
         engine_var.set(dict(engine_opts)[name])
         return disk
 
@@ -1682,24 +1678,34 @@ def main(first_run: bool = False) -> None:
 
     cfg_seen = {"mtime": _cfg_mtime()}   # the file as this window opened
 
-    def _engine_from_disk():
-        """cfg.engine is what this window last loaded, synced or saved. A dropdown still on
-        it was not changed here, so another window's choice on disk wins."""
-        if value_for(engine_var, engine_opts) != cfg.engine:
-            return
+    def _adopt_engine_from_disk():
+        """Show the engine on disk. False when it could not be read."""
         disk = config.Config.load()
         if disk._read_failed:
-            return
+            return False
         cfg.engine = disk.engine
+        if cfg._base is not None:
+            cfg._base["engine"] = disk.engine   # adopted, not a change made here
         engine_var.set(dict(engine_opts).get(disk.engine, engine_var.get()))
+        return True
+
+    def _engine_from_disk():
+        """cfg.engine is what this window last loaded, synced or saved. A dropdown still on
+        it was not changed here, so another window's choice on disk wins. False when the
+        file could not be read; a window opened on a locked file leaves its form alone."""
+        if cfg._read_failed:
+            return False
+        if value_for(engine_var, engine_opts) != cfg.engine:
+            return True
+        return _adopt_engine_from_disk()
 
     def _on_focus(event):
         if event.widget is not root:
             return
         m = _cfg_mtime()
         if m != cfg_seen["mtime"]:
-            cfg_seen["mtime"] = m
-            _engine_from_disk()
+            if _engine_from_disk() is not False:   # a failed read is tried again on the next focus
+                cfg_seen["mtime"] = m
         _cloud_draw_state()
 
     def _cloud_choose(name, start=False):
@@ -1725,9 +1731,18 @@ def main(first_run: bool = False) -> None:
         try:   # read-only: this never saves, and a locked file never looks like "Cloud is off"
             on, partly = cloud.routing()   # partly: a Voice or app profile names Cloud
         except Exception:
-            if cloud_drawn["state"] is not None:
+            # No buttons: they would act on a guess. The next focus tries again.
+            cloud_drawn["state"] = "unreadable"
+            for w in cloud_state.winfo_children():
+                w.destroy()
+            if licensed:
+                cloud_state.pack_forget()
                 return
-            on, partly = cfg.engine == "cloud", False
+            cloud_state.pack(anchor="w", fill="x", padx=px(18), pady=px((12, 0)), before=signed_up)
+            tk.Label(cloud_state, text="Could not read your settings. Click this window again.",
+                     bg=CARD, fg=FG, font=theme.font("caption"), wraplength=px(540),
+                     justify="left").pack(anchor="w", pady=px((0, 6)))
+            return
         activating = str(cloud_activate_btn.cget("state")) == "disabled"
         now = (licensed, on, partly, activating, tuple(trial.items()))
         if now == cloud_drawn["state"]:
@@ -1816,6 +1831,17 @@ def main(first_run: bool = False) -> None:
     def _cloud_remove():
         try:
             state = cloud.remove()
+        except cloud.LicenceNotRemoved as exc:   # before OSError: Cloud is already off
+            log.warning("licence not removed: %s", type(exc).__name__)
+            if cfg.engine == "cloud":
+                cfg.engine = cloud.ENGINE_AFTER_REMOVE
+            if cfg._base is not None:
+                cfg._base["engine"] = cfg.engine
+            if value_for(engine_var, engine_opts) == "cloud":
+                engine_var.set(dict(engine_opts)[cfg.engine])
+            cloud_status.config(text="Cloud is off, but the key could not be removed. Try again.")
+            _cloud_draw_state()
+            return
         except OSError as exc:
             log.warning("licence not removed: %s", type(exc).__name__)
             cloud_status.config(text="Could not remove the key. Try again.")
@@ -1823,6 +1849,8 @@ def main(first_run: bool = False) -> None:
             return
         if cfg.engine == "cloud":
             cfg.engine = cloud.ENGINE_AFTER_REMOVE
+            if cfg._base is not None:
+                cfg._base["engine"] = cfg.engine
         if value_for(engine_var, engine_opts) == "cloud":
             engine_var.set(dict(engine_opts)[cfg.engine])
         cloud_status.config(text="")
@@ -2366,21 +2394,10 @@ def main(first_run: bool = False) -> None:
         return label_to_value.get(var.get(), table[0][0])
 
     def save(close=True):
-        # Don't clobber app profiles edited in the separate Profiles window.
-        try:
-            disk = config.Config.load()
-            if not disk._read_failed:   # defaults from a locked file are not the user's profiles
-                cfg.profiles = disk.profiles
-        except Exception:
-            pass
-        # don't clobber voices edited in the separate Voices window
-        try:
-            disk = config.Config.load()
-            if not disk._read_failed:
-                cfg.voices = disk.voices
-        except Exception:
-            pass
-        _engine_from_disk()   # an untouched dropdown must not write an old engine
+        # Config.save writes only what this window changed: Voices, profiles, the
+        # knowledge folder and an untouched engine keep what another window saved.
+        _engine_from_disk()   # an untouched dropdown follows the disk
+        old_engine = cfg.engine
         cfg.engine = value_for(engine_var, engine_opts)
         cfg.mode = value_for(mode_var, MODES)
         cfg.output_mode = "clipboard" if cfg.output_mode == "clipboard" else "paste"
@@ -2470,10 +2487,7 @@ def main(first_run: bool = False) -> None:
         # The Meetings tab can pick a docs folder on its own (Choose docs folder…),
         # writing config while this form still holds the value it opened with. An
         # untouched field must not save that stale value over the new one.
-        _kd = knowledge_dir_var.get().strip()
-        _disk = config.Config.load()
-        cfg.knowledge_dir = (_disk.knowledge_dir if _kd == (cfg.knowledge_dir or "").strip()
-                             and not _disk._read_failed else _kd)
+        cfg.knowledge_dir = knowledge_dir_var.get().strip()
         cfg.knowledge_url = knowledge_url_var.get().strip()
         cfg.live_answers = bool(live_answers_var.get())
         cfg.meeting_topic_cards = bool(topic_cards_var.get())
@@ -2481,7 +2495,12 @@ def main(first_run: bool = False) -> None:
         cfg.paste_speed = value_for(paste_speed_var, PASTE_SPEEDS)
         cfg.speech_notes = speech_notes_var.get().strip()
         cfg.replacements = fixes_from_lines(fixes_list.get(0, "end"))
-        saved = cfg.save()
+        engine_changed = cfg.engine != old_engine
+        saved = cfg.save(*(("engine",) if engine_changed else ()))
+        if not saved:
+            cfg.engine = old_engine   # the dropdown still differs, so a retry writes the choice
+        elif not engine_changed:
+            _adopt_engine_from_disk()   # the form tells the truth about what is on disk
         if not close:
             _cloud_draw_state()
         if oai_key_var.get().strip():

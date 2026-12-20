@@ -57,8 +57,9 @@ class _CloudSession(Session):
     def __init__(self, engine: "CloudEngine") -> None:
         self._engine = engine
         self._paid = cloud.has_licence()   # a licence removed mid-clip must not move the clip to the trial
-        # False: follows the main engine. app sets True for a Voice or app profile.
-        self.override = False
+        # settings -> engine name for THIS clip. Default: the main engine.
+        # app._on_start sets the clip's own Voice or app-profile route.
+        self.route = lambda c: c.engine
 
     def finish(self, audio: np.ndarray) -> str:
         if audio is None or audio.size == 0:
@@ -77,7 +78,7 @@ class _CloudSession(Session):
         is_trial = key.startswith("pvt_")
         if is_trial and self._paid:
             raise RuntimeError("Cloud licence not valid")
-        if not cloud.allowed_now(self.override):
+        if not cloud.allowed_now(self.route):
             raise RuntimeError(CLOUD_OFF)
         if is_trial and time.monotonic() < _trial_blocked_until:
             raise RuntimeError(TRIAL_UNAVAILABLE)
