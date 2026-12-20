@@ -51,7 +51,8 @@ def mtime() -> float | None:
 
 
 class LicenceNotRemoved(OSError):
-    """Cloud is off, but cloud.json could not be deleted."""
+    """The main engine left Cloud, but cloud.json could not be deleted. A Voice or app
+    profile that names Cloud still uploads."""
 
 
 def _read_licence() -> tuple:
@@ -324,7 +325,13 @@ def activate(key: str) -> tuple:
     except Exception as exc:
         log.debug("cloud activation failed: %s", type(exc).__name__)
         return False, "Could not reach the licence server. Check your internet and try again"
-    save({"key": key, "activation_id": data["id"], "label": label})
+    new = {"key": key, "activation_id": data["id"], "label": label}
+    try:
+        save(new)
+    except OSError as exc:
+        log.warning("licence not saved: %s", type(exc).__name__)
+        deactivate(new)  # or each retry would use another of the key's 3 PCs
+        return False, "Could not save the key on this PC. Try again"
     if state.get("key") != key:
         deactivate(state)  # replacing: free the old key's slot (best effort)
     return True, "Active on this PC"
@@ -362,10 +369,11 @@ def _apply(cfg, remote) -> None:
     # Save onto a fresh load: Settings may have saved while we waited on the network.
     disk = config.Config.load()
     changed = (disk.vocabulary, disk.replacements) != (words, fixes)
-    cfg.vocabulary, cfg.replacements = words, fixes
     if changed:
         disk.vocabulary, disk.replacements = words, fixes
-        disk.save()
+        if not disk.save():
+            raise OSError("synced words could not be saved")  # not recorded as synced
+    cfg.vocabulary, cfg.replacements = words, fixes
 
 
 def sync_now(cfg) -> None:

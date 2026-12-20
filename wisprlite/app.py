@@ -854,7 +854,7 @@ class App:
     # The bar shows 43 characters and cuts the START of anything longer (Overlay._fit).
     _TRIAL_REFUSALS = {"The free trial is not available right now": "Free trial unavailable. Using Free mode.",
                        "The free trial is busy": "Free trial is busy. Using Free mode.",
-                       "Cloud is off": "Cloud is off. Using Free mode."}
+                       "Cloud is off": "Cloud is off for this clip. Using Free mode."}
 
     def _fallback_text(self, active_engine, err) -> str:
         """What the bar says while local redoes the clip. Only Cloud gets new words."""
@@ -896,41 +896,39 @@ class App:
             return None
 
     # ---- tray actions -----------------------------------------------------
-    def set_engine(self, name: str) -> None:
-        old = self.cfg.engine
-        self.cfg.engine = name
-        if not self.cfg.save("engine"):
-            self.cfg.engine = old   # the choice was not saved: do not pretend
-            self.tray.update()
-            self._fail("Could not save your choice. Try again.")
-            return
+    def _save_choice(self, field: str, value) -> bool:
+        """Set and save one tray choice. When it cannot be saved it goes back and says so."""
+        old = getattr(self.cfg, field)
+        setattr(self.cfg, field, value)
+        saved = self.cfg.save(field)
+        if not saved:
+            setattr(self.cfg, field, old)
         self.tray.update()
-        self._prewarm()
+        if not saved:
+            self._fail("Could not save your choice. Try again.")
+        return saved
+
+    def set_engine(self, name: str) -> None:
+        if self._save_choice("engine", name):
+            self._prewarm()
 
     def set_mode(self, mode: str) -> None:
-        self.cfg.mode = mode
-        self.cfg.save("mode")
-        self.tray.update()
+        self._save_choice("mode", mode)
 
     def set_output(self, mode: str) -> None:
-        self.cfg.output_mode = "paste" if mode == "type" else mode
-        self.cfg.save("output_mode")
-        self.tray.update()
+        self._save_choice("output_mode", "paste" if mode == "type" else mode)
 
     def toggle_overlay(self) -> None:
-        self.cfg.overlay = not self.cfg.overlay
-        self.cfg.save("overlay")
+        if not self._save_choice("overlay", not self.cfg.overlay):
+            return
         if self.cfg.overlay:
             self.overlay.enabled = True
             self.overlay.start()  # no-op if already running
         else:
             self.overlay.hide()
-        self.tray.update()
 
     def toggle_sounds(self) -> None:
-        self.cfg.sounds = not self.cfg.sounds
-        self.cfg.save("sounds")
-        self.tray.update()
+        self._save_choice("sounds", not self.cfg.sounds)
 
     def toggle_pause(self) -> None:
         self.paused = not self.paused
@@ -2059,8 +2057,8 @@ class App:
             self._bridge = None
 
     def toggle_mcp(self) -> None:
-        self.cfg.mcp_enabled = not self.cfg.mcp_enabled
-        self.cfg.save("mcp_enabled")
+        if not self._save_choice("mcp_enabled", not self.cfg.mcp_enabled):
+            return
         if self.cfg.mcp_enabled:
             self.start_mcp_bridge()
             self._notify("Agent MCP on. Register once:\n" + self._mcp_add_command())
@@ -2208,10 +2206,10 @@ class App:
                     # Settings may have just saved another engine, or a paid key.
                     if fresh.engine == "cloud" and not cloud.has_licence():
                         fresh.engine = "local"
-                        fresh.save("engine")
-                        self.cfg.engine = "local"
-                        self.tray.update()
-                        self._prewarm()
+                        if fresh.save("engine"):   # else the next clip tries again
+                            self.cfg.engine = "local"
+                            self.tray.update()
+                            self._prewarm()
                 if not trial["end_notified"] and "end" not in told:
                     now = "You're now on Free mode, on this PC. " if self.cfg.engine == "local" else ""
                     if self._notify(f"Your free Cloud minutes are used. {now}"

@@ -97,7 +97,7 @@ def test_a_voice_override_of_type_reads_as_paste_and_set_output_maps_it():
     a.cfg = config.Config(output_mode="paste")
     a._active = {"output_mode": "type"}
     assert a._eff("output_mode") == "paste"
-    a.cfg.save = lambda: None
+    a.cfg.save = lambda *a: True
     a.tray = mock.Mock()
     a.set_output("type")
     assert a.cfg.output_mode == "paste"

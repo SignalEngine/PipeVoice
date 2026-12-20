@@ -1944,14 +1944,15 @@ def test_welcome_takes_the_cloud_voice_line_from_what_it_saved_not_from_a_new_re
     drive(monkeypatch, script, existing=True)
 
 
-def test_settings_remove_with_a_licence_that_cannot_be_deleted_says_cloud_is_off(monkeypatch):
+def test_settings_remove_with_a_licence_that_cannot_be_deleted_says_what_still_uploads(monkeypatch):
     cloud.save({"key": "PV-KEY"})
     config.Config(engine="cloud").save()
     monkeypatch.setattr(cloud, "clear", lambda: (_ for _ in ()).throw(PermissionError("x")))
 
     def script(ui):
         ui.click("Remove")
-        assert "Cloud is off, but the key could not be removed. Try again." in ui.texts()
+        assert ("Could not remove the key. Try again. Until then, a Voice or app set to Cloud "
+                "still sends audio to our server.") in ui.texts()
         assert config.Config.load().engine == "local"
 
     drive_settings(monkeypatch, script)
@@ -1987,3 +1988,66 @@ def test_the_voices_and_profiles_editors_stay_open_when_the_save_fails(monkeypat
     monkeypatch.setattr(tk.Misc, "mainloop", mainloop)
     mod.main()
     assert seen["open"] and "Could not save. Try again." in seen["texts"]
+
+
+# --- round 4 ---------------------------------------------------------------
+
+def test_welcome_warns_about_a_cloud_voice_added_in_another_window(monkeypatch):
+    trial_state()
+    config.Config(engine="cloud").save()
+
+    def script(ui):
+        other = config.Config.load()
+        other.voices = [{"name": "V", "engine": "cloud"}]
+        other.hotkey = "f7"
+        assert other.save()
+        ui.click("Use free mode")
+        texts = ui.texts()
+        assert "The Voices or apps you set to Cloud still send audio to our server." in texts
+        assert any("F7" in t for t in texts), texts
+
+    drive(monkeypatch, script)
+    assert config.Config.load().welcome_v2_seen
+
+
+def test_settings_save_writes_the_mode_the_form_shows(monkeypatch):
+    config.Config(engine="local", mode="ptt", sounds=True).save()
+
+    def script(ui):
+        tray = config.Config.load()
+        tray.mode, tray.sounds = "toggle", False
+        assert tray.save()
+        ui.click("Save")
+        disk = config.Config.load()
+        assert (disk.mode, disk.sounds) == ("ptt", True)
+
+    drive_settings(monkeypatch, script)
+
+
+def test_a_word_fix_added_in_meetings_then_deleted_stays_deleted(monkeypatch):
+    import tkinter as tk
+
+    from wisprlite import meetings_tab
+
+    config.Config(engine="local", replacements={"a": "b"}, starter_vocab_seeded=True).save()
+    real, got = meetings_tab.build, {}
+
+    def build(*a, **k):
+        got.update(k)
+        return real(*a, **k)
+
+    monkeypatch.setattr(meetings_tab, "build", build)
+
+    def script(ui):
+        fixes = {"a": "b", "x": "y"}
+        disk = config.Config.load()
+        disk.replacements = fixes
+        assert disk.save()
+        got["on_replacements_changed"](fixes)
+        box = next(w for w in _walk_all(ui.root) if isinstance(w, tk.Listbox)
+                   and "x \u2192 y" in w.get(0, "end"))
+        box.delete(1)
+        ui.click("Save")
+        assert config.Config.load().replacements == {"a": "b"}
+
+    drive_settings(monkeypatch, script)

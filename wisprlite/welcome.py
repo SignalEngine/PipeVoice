@@ -337,8 +337,8 @@ def show_welcome(existing: bool = False) -> bool:
 
     def choose(choice, trial=False):
         nonlocal on_trial, cfg
-        if cfg._read_failed:  # this window opened while the file was locked
-            cfg = config.Config.load()
+        cfg = config.Config.load()  # another window may have saved since this one opened
+        cfg.welcome_v2_seen = True
         if cfg._read_failed or not apply_choice(cfg, choice).save("engine"):  # READY says where the audio goes: only when it is true
             save_error.pack(side="left", padx=px((12, 0)))
             fit()

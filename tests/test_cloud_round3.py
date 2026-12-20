@@ -270,3 +270,48 @@ def test_16_a_tray_choice_equal_to_the_old_copy_is_still_written():
     assert other.save()
     app.set_mode(old)
     assert config.Config.load().mode == old
+
+
+def test_17_an_ended_trial_tries_the_switch_again_when_the_save_fails(monkeypatch):
+    set_trial(used=1800, ended=True)
+    app = notice_app("cloud")
+    real = config.Config.save
+    monkeypatch.setattr(config.Config, "save", lambda self, *a: False)
+    app._trial_notices("cloud")
+    assert app.cfg.engine == "cloud" and not any("now on Free mode" in n for n in app.notes)
+    monkeypatch.setattr(config.Config, "save", real)
+    app._trial_notices("cloud")
+    assert app.cfg.engine == "local" and config.Config.load().engine == "local"
+
+
+@pytest.mark.parametrize("act, field", [(lambda a: a.set_mode("toggle"), "mode"),
+                                        (lambda a: a.set_output("clipboard"), "output_mode"),
+                                        (lambda a: a.toggle_overlay(), "overlay"),
+                                        (lambda a: a.toggle_sounds(), "sounds"),
+                                        (lambda a: a.toggle_mcp(), "mcp_enabled")])
+def test_18_a_tray_choice_that_cannot_be_saved_goes_back_and_says_so(monkeypatch, act, field):
+    app = notice_app("local")
+    app.cfg, failed = config.Config.load(), []
+    app._fail = failed.append
+    app.start_mcp_bridge = app.stop_mcp_bridge = lambda: failed.append("bridge")
+    before = getattr(app.cfg, field)
+    monkeypatch.setattr(config.Config, "save", lambda self, *a: False)
+    act(app)
+    assert getattr(app.cfg, field) == before and failed == ["Could not save your choice. Try again."]
+
+
+def test_19_a_key_that_cannot_be_saved_gives_its_pc_slot_back(monkeypatch):
+    calls = []
+    monkeypatch.setattr(cloud, "_polar", lambda action, body: calls.append((action, body)) or {"id": "A1"})
+    monkeypatch.setattr(cloud, "save", lambda state: (_ for _ in ()).throw(PermissionError("x")))
+    ok, message = cloud.activate("PV-KEY")
+    assert not ok and message == "Could not save the key on this PC. Try again"
+    assert [c[0] for c in calls] == ["activate", "deactivate"] and calls[1][1]["activation_id"] == "A1"
+
+
+def test_20_synced_words_that_cannot_be_saved_are_not_counted_as_synced(monkeypatch):
+    cfg = config.Config.load()
+    monkeypatch.setattr(config.Config, "save", lambda self, *a: False)
+    with pytest.raises(OSError):
+        cloud._apply(cfg, {"vocabulary": "new", "replacements": {}})
+    assert cfg.vocabulary != "new"

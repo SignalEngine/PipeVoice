@@ -2039,7 +2039,9 @@ def build(container, root, wheel=None, on_replacements_changed=None, show_tab=No
                 replacements = dict(cfg.replacements or {})
                 replacements[original] = replacement
                 cfg.replacements = replacements
-                cfg.save()
+                if not cfg.save():
+                    status_label.config(text="Could not save the word fix. Try again.", fg=ACCENT)
+                    return
                 if on_replacements_changed is not None:
                     on_replacements_changed(replacements)
             state["corrections"] = updated
@@ -2919,7 +2921,8 @@ def build(container, root, wheel=None, on_replacements_changed=None, show_tab=No
             return
         cfg = config.Config.load()
         cfg.knowledge_dir = chosen
-        cfg.save()
+        if not cfg.save():
+            return  # the button stays, so the user can choose again
         refresh_prep()
         pick_docs_btn.pack_forget()
         do_answers()

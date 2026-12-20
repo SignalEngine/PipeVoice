@@ -780,6 +780,9 @@ def main(first_run: bool = False) -> None:
         tab_history, root, _wheel, on_fix_word=fix_word_from_history, with_settings=True)
 
     def sync_meeting_replacements(replacements):
+        cfg.replacements = dict(replacements)
+        if cfg._base is not None:
+            cfg._base["replacements"] = dict(replacements)   # on disk already
         items = [f"{k} → {v}" for k, v in replacements.items()]
         fixes_list.delete(0, "end")
         for line in items:
@@ -1839,7 +1842,8 @@ def main(first_run: bool = False) -> None:
                 cfg._base["engine"] = cfg.engine
             if value_for(engine_var, engine_opts) == "cloud":
                 engine_var.set(dict(engine_opts)[cfg.engine])
-            cloud_status.config(text="Cloud is off, but the key could not be removed. Try again.")
+            cloud_status.config(text="Could not remove the key. Try again. Until then, a Voice or app set to "
+                                     "Cloud still sends audio to our server.")
             _cloud_draw_state()
             return
         except OSError as exc:
@@ -2496,7 +2500,8 @@ def main(first_run: bool = False) -> None:
         cfg.speech_notes = speech_notes_var.get().strip()
         cfg.replacements = fixes_from_lines(fixes_list.get(0, "end"))
         engine_changed = cfg.engine != old_engine
-        saved = cfg.save(*(("engine",) if engine_changed else ()))
+        # The tray can change these three while this form is open: write what the form shows.
+        saved = cfg.save("mode", "overlay", "sounds", *(("engine",) if engine_changed else ()))
         if not saved:
             cfg.engine = old_engine   # the dropdown still differs, so a retry writes the choice
         elif not engine_changed:
