@@ -2036,16 +2036,18 @@ def test_settings_shows_and_keeps_what_the_tray_changed(monkeypatch):
         ui.root.event_generate("<FocusIn>")
         ui.root.update()
         assert mode_box().get() == toggle
-        ui.click("Save")
+        save = next(w for w in _walk_all(ui.root) if w.winfo_class() == "TButton"
+                    and str(w.cget("text")) == "Save")   # its text changes after each press
+        save.invoke()
         disk = config.Config.load()
         assert (disk.mode, disk.sounds, disk.overlay) == ("toggle", False, False)
         mode_box().set(ptt)          # a change made here wins, also after a failed save
         real = config.Config.save
         monkeypatch.setattr(config.Config, "save", lambda self, *a: False)
-        ui.click("Save")
+        save.invoke()
+        assert str(save.cget("text")) == "Not saved. Try again"
         monkeypatch.setattr(config.Config, "save", real)
-        next_save = "Not saved. Try again" if "Not saved. Try again" in ui.texts() else "Save"
-        ui.click(next_save)
+        save.invoke()
         assert config.Config.load().mode == "ptt"
 
     drive_settings(monkeypatch, script)
