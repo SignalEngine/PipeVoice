@@ -520,7 +520,7 @@ class App:
             return
         self._ra_choice_result = mode
         self.cfg.read_aloud_last_mode = mode
-        self.cfg.save()
+        self.cfg.save("read_aloud_last_mode")
         event.set()
 
     def _read_aloud_speak(self, text: str, mode: str = "read_all") -> None:
@@ -909,17 +909,17 @@ class App:
 
     def set_mode(self, mode: str) -> None:
         self.cfg.mode = mode
-        self.cfg.save()
+        self.cfg.save("mode")
         self.tray.update()
 
     def set_output(self, mode: str) -> None:
         self.cfg.output_mode = "paste" if mode == "type" else mode
-        self.cfg.save()
+        self.cfg.save("output_mode")
         self.tray.update()
 
     def toggle_overlay(self) -> None:
         self.cfg.overlay = not self.cfg.overlay
-        self.cfg.save()
+        self.cfg.save("overlay")
         if self.cfg.overlay:
             self.overlay.enabled = True
             self.overlay.start()  # no-op if already running
@@ -929,7 +929,7 @@ class App:
 
     def toggle_sounds(self) -> None:
         self.cfg.sounds = not self.cfg.sounds
-        self.cfg.save()
+        self.cfg.save("sounds")
         self.tray.update()
 
     def toggle_pause(self) -> None:
@@ -2060,7 +2060,7 @@ class App:
 
     def toggle_mcp(self) -> None:
         self.cfg.mcp_enabled = not self.cfg.mcp_enabled
-        self.cfg.save()
+        self.cfg.save("mcp_enabled")
         if self.cfg.mcp_enabled:
             self.start_mcp_bridge()
             self._notify("Agent MCP on. Register once:\n" + self._mcp_add_command())
@@ -2190,13 +2190,9 @@ class App:
         """After a clip: leave Cloud when the free minutes are gone, tell the user once,
         and warm the local model before that happens. Never raises.
 
-        One at a time: a second clip that ends meanwhile skips, so the user gets one message."""
-        if not App._trial_notice_lock.acquire(blocking=False):
-            return
-        try:
+        One at a time: a second clip waits, then reads what the first one recorded."""
+        with App._trial_notice_lock:
             self._trial_notices_locked(clip_engine)
-        finally:
-            App._trial_notice_lock.release()
 
     def _trial_notices_locked(self, clip_engine) -> None:
         try:

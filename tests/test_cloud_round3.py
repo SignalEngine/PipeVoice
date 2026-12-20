@@ -237,3 +237,36 @@ def test_14_the_windows_lock_locks_and_unlocks_the_same_byte(monkeypatch):
     with config.file_lock():
         pass
     assert calls == [(2, 1, 0), (0, 1, 0)]
+
+
+def test_15_a_clip_that_uses_the_last_minutes_during_another_notice_still_gets_its_message(isolated):
+    set_trial(used=1500)
+    tid = cloud.load_trial()["id"]
+    app = notice_app()
+    sent, inside = [], threading.Event()
+
+    def slow_notify(msg):
+        sent.append(msg)
+        inside.set()
+        time.sleep(0.2)
+        return True
+
+    app._notify, app._local_warming = slow_notify, False
+    first = threading.Thread(target=app._trial_notices, args=("cloud",))
+    first.start()
+    assert inside.wait(5)
+    cloud.update_trial(tid, used=1800, ended=True)
+    app._trial_notices("cloud")
+    first.join(10)
+    assert len(sent) == 2 and "are used" in sent[1]
+
+
+def test_16_a_tray_choice_equal_to_the_old_copy_is_still_written():
+    app = notice_app("local")
+    app.cfg = config.Config.load()
+    old = app.cfg.mode
+    other = config.Config.load()
+    other.mode = "toggle" if old != "toggle" else "hold"
+    assert other.save()
+    app.set_mode(old)
+    assert config.Config.load().mode == old
