@@ -186,7 +186,7 @@ def main() -> None:
     if not cfg.voices:
         add_card()
 
-    def save():
+    def collect():
         out = []
         for card in cards:
             name = card["name"].get().strip()
@@ -206,11 +206,22 @@ def main() -> None:
                 "output_mode": _value_for(card["output"].get(), OUTPUTS),
                 "ai_cleanup": ai_cleanup,
             })
-        # Reload first so we only change `voices`, not other settings the user may
-        # have edited in the Settings window meanwhile.
-        fresh = config.Config.load()
-        fresh.voices = out
-        if not fresh.save():   # keep the window open: closing would lose the edits
+        return out
+
+    shown = collect()
+
+    def save():
+        # Reload first so we only change `voices`, and in it only what was edited here:
+        # another window may have saved meanwhile.
+        try:
+            with config.file_lock():
+                fresh = config.Config.load()
+                fresh.voices = config.merge_list(collect(), shown, cfg.voices, fresh.voices,
+                                              lambda v: v.get("name"))
+                saved = not fresh._read_failed and fresh.save("voices")
+        except OSError:
+            saved = False
+        if not saved:   # keep the window open: closing would lose the edits
             save_error.config(text="Could not save. Try again.")
             return
         root.destroy()

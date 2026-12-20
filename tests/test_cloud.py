@@ -530,7 +530,7 @@ def bare_app(engine="cloud"):
 def test_building_cloud_without_a_licence_gives_the_local_engine(fake_local, caplog):
     app = bare_app()
     with caplog.at_level("WARNING", logger="wisprlite"):
-        engine = app._build_engine("cloud")
+        engine = app._get_engine("cloud")
     assert isinstance(engine, fake_local)
     assert "no licence" in caplog.text.lower()
     assert app._get_engine("local") is engine  # one Whisper model, not two

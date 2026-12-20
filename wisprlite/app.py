@@ -226,12 +226,8 @@ class App:
                 raise RuntimeError("GROQ_API_KEY is not set")
             return GroqEngine(model=self.cfg.groq_model, language=lang, prompt=vocab)
         if name == "cloud":
-            from . import cloud
             from .engines.cloud_engine import CloudEngine
 
-            if not cloud.has_access():
-                log.warning("Cloud engine selected but there is no licence; using local")
-                return self._get_engine("local")
             return CloudEngine(language=lang, prompt=vocab)
         if name == "openai":  # legacy: dropped from the UI, kept for existing configs
             from .engines.openai_engine import OpenAIEngine
@@ -261,6 +257,8 @@ class App:
                                device=self.cfg.local_device, compute_type=self.cfg.local_compute_type)
         raise RuntimeError(f"Unknown engine: {name}")
 
+    _engine_lock = threading.Lock()
+
     def _get_engine(self, name: str | None = None):
         name = name or self.cfg.engine
         if name == "cloud":
@@ -273,8 +271,11 @@ class App:
                 name = "local"
         eng = self._engines.get(name)
         if eng is None:
-            eng = self._build_engine(name)
-            self._engines[name] = eng
+            with App._engine_lock:   # a warm-up and a clip must not load two Whisper models
+                eng = self._engines.get(name)
+                if eng is None:
+                    engines = self._engines   # a settings change swaps the dict meanwhile
+                    eng = engines[name] = self._build_engine(name)
         return eng
 
     def _eff(self, key):
@@ -2203,16 +2204,20 @@ class App:
             # Also kept in memory: an unwritable trial.json must not repeat a message per clip.
             told = self.__dict__.setdefault("_trial_told", set())
             if trial["ended"]:
+                switched = False
                 if self.cfg.engine == "cloud":
-                    fresh = config.Config.load()
-                    # Settings may have just saved another engine, or a paid key.
-                    if fresh.engine == "cloud" and not cloud.has_licence():
-                        fresh.engine = "local"
-                        if fresh.save("engine"):   # else the next clip tries again
-                            self.cfg.engine = "local"
-                            self.tray.update()
-                            self._prewarm()
-                if not trial["end_notified"] and "end" not in told:
+                    with config.file_lock():   # an engine picked meanwhile waits, then wins
+                        fresh = config.Config.load()
+                        # Settings may have just saved another engine, or a paid key.
+                        if fresh.engine == "cloud" and not cloud.has_licence():
+                            fresh.engine = "local"
+                            switched = fresh.save("engine")   # else the next clip tries again
+                    if switched:
+                        self.cfg.engine = "local"
+                        self.tray.update()
+                        self._prewarm()
+                # Said once, and again when the user picked Cloud after the end.
+                if switched or (not trial["end_notified"] and "end" not in told):
                     now = "You're now on Free mode, on this PC. " if self.cfg.engine == "local" else ""
                     if self._notify(f"Your free Cloud minutes are used. {now}"
                                     "Cloud is £3 a month: right-click PipeVoice by the clock → Get PipeVoice Cloud…"):

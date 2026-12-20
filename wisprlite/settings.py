@@ -890,9 +890,13 @@ def main(first_run: bool = False) -> None:
     # Show the current engine even if it's a legacy/hidden one (e.g. "openai"),
     # so saving settings never silently switches an existing user to the default.
     engine_opts = list(ENGINES)
-    if cfg.engine not in dict(engine_opts):
-        engine_opts.append((cfg.engine, f"{cfg.engine} (current)"))
-    engine_var = tk.StringVar(value=dict(engine_opts).get(cfg.engine, engine_opts[0][1]))
+
+    def engine_label(name):
+        if name not in dict(engine_opts):   # also one another window saved while this is open
+            engine_opts.append((name, f"{name} (current)"))
+        return dict(engine_opts)[name]
+
+    engine_var = tk.StringVar(value=engine_label(cfg.engine))
     mode_var = tk.StringVar(value=dict(MODES).get(cfg.mode, MODES[0][1]))
     hotkey_var = tk.StringVar(value=cfg.hotkey)
     clip_hotkey_var = tk.StringVar(value=cfg.clipboard_hotkey)
@@ -1681,7 +1685,7 @@ def main(first_run: bool = False) -> None:
 
     cfg_seen = {"mtime": _cfg_mtime()}   # the file as this window opened
 
-    followed = (("engine", engine_var, dict(engine_opts).get),   # the tray can change these too
+    followed = (("engine", engine_var, engine_label),   # the tray can change these too
                 ("mode", mode_var, lambda v: dict(MODES).get(v, MODES[0][1])),
                 ("overlay", overlay_var, bool), ("sounds", sounds_var, bool))
 
@@ -1701,8 +1705,7 @@ def main(first_run: bool = False) -> None:
             setattr(cfg, name, value)
             if cfg._base is not None:
                 cfg._base[name] = value   # followed, not a change made here
-            if show(value) is not None:
-                var.set(show(value))
+            var.set(show(value))
         return True
 
     def _on_focus(event):
@@ -1724,6 +1727,9 @@ def main(first_run: bool = False) -> None:
                 log.warning("could not start the free trial: %s", type(exc).__name__)
                 cloud_status.config(text="Could not start the free trial. Try again.")
                 return
+        if name == "cloud" and not cloud.has_access():   # it ended since this button was drawn
+            _cloud_draw_state()
+            return
         cloud_status.config(text="")
         _set_engine(name)   # says so itself when it could not save
         _cloud_draw_state()

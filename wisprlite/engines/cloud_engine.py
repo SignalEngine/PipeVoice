@@ -78,8 +78,6 @@ class _CloudSession(Session):
         is_trial = key.startswith("pvt_")
         if is_trial and self._paid:
             raise RuntimeError("Cloud licence not valid")
-        if not cloud.allowed_now(self.route):
-            raise RuntimeError(CLOUD_OFF)
         if is_trial and time.monotonic() < _trial_blocked_until:
             raise RuntimeError(TRIAL_UNAVAILABLE)
         url = cloud.stt_url()
@@ -89,8 +87,13 @@ class _CloudSession(Session):
                    "Content-Type": "audio/wav", "User-Agent": cloud.USER_AGENT}
         if self._engine.prompt:
             headers["X-Prompt"] = urllib.parse.quote(self._engine.prompt[:MAX_PROMPT_CHARS], safe="")
+        req = urllib.request.Request(url, data=wav, method="POST", headers=headers)
+        # The last step before the upload: a part already on its way cannot be called back.
+        if not cloud.allowed_now(self.route):
+            raise RuntimeError(CLOUD_OFF)
+        if cloud.credential() != key:
+            raise RuntimeError("Cloud licence not valid")
         try:
-            req = urllib.request.Request(url, data=wav, method="POST", headers=headers)
             with urllib.request.urlopen(req, timeout=30) as resp:
                 body = json.loads(resp.read())
             text = body["text"].strip()

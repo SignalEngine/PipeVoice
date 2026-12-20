@@ -2034,6 +2034,7 @@ def build(container, root, wheel=None, on_replacements_changed=None, show_tab=No
             except OSError as exc:
                 status_label.config(text=f"Could not save: {exc}", fg=ACCENT)
                 return
+            state["corrections"] = updated   # on disk now: the next fix must keep it
             if future_var.get():
                 cfg = config.Config.load()
                 replacements = dict(cfg.replacements or {})
@@ -2044,7 +2045,6 @@ def build(container, root, wheel=None, on_replacements_changed=None, show_tab=No
                     return
                 if on_replacements_changed is not None:
                     on_replacements_changed(replacements)
-            state["corrections"] = updated
             close()
             refresh(preferred=path, preserve_scroll=transcript.yview()[0])
             regenerate_summaries(path, state["speaker_map"], updated)
@@ -2921,8 +2921,9 @@ def build(container, root, wheel=None, on_replacements_changed=None, show_tab=No
             return
         cfg = config.Config.load()
         cfg.knowledge_dir = chosen
-        if not cfg.save():
-            return  # the button stays, so the user can choose again
+        if not cfg.save():   # the button stays, so the user can choose again
+            answers_status.config(text="Could not save the folder. Try again.", fg=ACCENT)
+            return
         refresh_prep()
         pick_docs_btn.pack_forget()
         do_answers()

@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import sys
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -36,11 +37,28 @@ def config_dir() -> Path:
 CONFIG_PATH = config_dir() / "config.json"
 
 
+_lock_held = threading.local()
+
+
 @contextlib.contextmanager
 def file_lock():
     """Cross-process lock for read-modify-write of the files in the config dir.
 
-    Never deleted. Tries for 2 s, then OSError."""
+    Never deleted. Tries for 2 s, then OSError. A thread that holds it may take it
+    again, so a caller can keep it from load() through save()."""
+    if getattr(_lock_held, "on", False):
+        yield
+        return
+    with _file_lock():
+        _lock_held.on = True
+        try:
+            yield
+        finally:
+            _lock_held.on = False
+
+
+@contextlib.contextmanager
+def _file_lock():
     fh = open(config_dir() / "pipevoice.lock", "a+b")
     try:
         deadline = time.monotonic() + 2.0
@@ -450,6 +468,25 @@ class Config:
                 return True
         except Exception:
             return False
+
+
+def merge_list(mine, shown, opened, disk, key) -> list:
+    """What an editor of a whole list may save. `shown` is what its form said when it
+    opened and `opened` the file then. An item not touched in the form keeps what is on
+    disk now, so an old window cannot undo (or bring back) what another one changed."""
+    if disk == opened:
+        return mine
+    disk = [i for i in disk or [] if isinstance(i, dict)]
+    was, now = {key(i): i for i in shown}, {key(i): i for i in disk}
+    out = []
+    for item in mine:
+        k = key(item)
+        if was.get(k) != item:
+            out.append(item)
+        elif k in now:
+            out.append(now[k])
+    mine_keys = {key(i) for i in mine}
+    return out + [i for i in disk if key(i) not in was and key(i) not in mine_keys]
 
 
 def save_api_key(env_name: str, value: str) -> None:

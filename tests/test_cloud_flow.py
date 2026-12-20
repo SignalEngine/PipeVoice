@@ -1,5 +1,6 @@
 """Cloud flow: setup choices, the one-time welcome for updaters, checkout links."""
 
+import json
 import os
 import time
 
@@ -2138,3 +2139,60 @@ def test_try_cloud_free_on_a_trial_that_already_ended_does_not_choose_cloud(monk
 
     drive(monkeypatch, script)
     assert config.Config.load().engine == "local"
+
+
+# --- round 7 ---------------------------------------------------------------
+
+def test_save_keeps_an_engine_that_this_window_has_no_name_for(monkeypatch):
+    config.Config(engine="cloud").save()
+
+    def script(ui):
+        other = config.Config.load()
+        other.engine = "openai"      # an old engine, picked in another window
+        assert other.save("engine")
+        ui.click("Save")
+        assert config.Config.load().engine == "openai"
+
+    drive_settings(monkeypatch, script)
+
+
+def test_an_old_use_cloud_button_does_nothing_after_the_trial_ended(monkeypatch):
+    tid = cloud.start_trial()["id"]
+    config.Config(engine="groq").save()
+
+    def script(ui):
+        ui.root.update()
+        old = next(w for w in _walk_all(ui.root) if w.winfo_class() == "TButton"
+                   and str(w.cget("text")) == "Use Cloud")
+        cloud.update_trial(tid, used=1800, ended=True)
+        old.invoke()
+        assert config.Config.load().engine == "groq"
+        assert "Use Cloud" not in ui.texts()
+
+    drive_settings(monkeypatch, script)
+
+
+def test_welcome_use_cloud_after_the_trial_ended_does_not_choose_cloud(monkeypatch):
+    tid = cloud.start_trial()["id"]
+    config.Config(engine="local").save()
+
+    def script(ui):
+        cloud.update_trial(tid, used=1800, ended=True)
+        ui.click("Use Cloud")
+        assert "Your 30 free minutes are used." in ui.texts()
+
+    drive(monkeypatch, script)
+    assert config.Config.load().engine == "local"
+
+
+def test_welcome_free_button_with_a_paid_key_never_starts_a_trial(monkeypatch):
+    """The key was activated but the settings could not be saved, so the card is still there."""
+    config.Config(engine="local").save()
+
+    def script(ui):
+        cloud._path().write_text(json.dumps({"key": "PV-K", "activation_id": "A"}), encoding="utf-8")
+        ui.click("Try Cloud free")
+        assert not any("free minutes" in t for t in ui.texts()), ui.texts()
+
+    drive(monkeypatch, script)
+    assert cloud.load_trial() == {} and config.Config.load().engine == "cloud"

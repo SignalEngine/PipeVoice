@@ -227,18 +227,29 @@ def main() -> None:
     if not cfg.profiles:
         add_card()
 
-    def save():
+    def collect():
         out = []
         for card in cards:
             exe = card["exe"].get().split("—")[0].strip().lower()
             if not exe:
                 continue
             out.append({"name": exe, "match": {"exe": exe}, "voice": card["voice"].get()})
-        # Reload first so we only change `profiles`, not other settings the user
-        # may have edited in the Settings window meanwhile.
-        fresh = config.Config.load()
-        fresh.profiles = out
-        if not fresh.save():   # keep the window open: closing would lose the edits
+        return out
+
+    shown = collect()
+
+    def save():
+        # Reload first so we only change `profiles`, and in it only what was edited here:
+        # another window may have saved meanwhile.
+        try:
+            with config.file_lock():
+                fresh = config.Config.load()
+                fresh.profiles = config.merge_list(collect(), shown, cfg.profiles, fresh.profiles,
+                                              lambda p: (p.get("match") or {}).get("exe", ""))
+                saved = not fresh._read_failed and fresh.save("profiles")
+        except OSError:
+            saved = False
+        if not saved:   # keep the window open: closing would lose the edits
             save_error.config(text="Could not save. Try again.")
             return
         root.destroy()

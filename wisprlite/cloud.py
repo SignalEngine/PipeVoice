@@ -36,7 +36,7 @@ ENGINE_AFTER_REMOVE = "local"  # needs no key, so dictation keeps working
 _sync_lock = threading.Lock()
 _trial_lock = threading.Lock()
 TRIAL_CAP = 1800
-_TRIAL_ID = re.compile(r"^pvt_[0-9a-f]{32}$")
+_TRIAL_ID = re.compile(r"pvt_[0-9a-f]{32}\Z")
 
 
 def _path():
@@ -277,6 +277,11 @@ def remove() -> dict:
 
     The engine goes first, and OSError when it cannot be saved: a licence removed with
     Cloud still on would move the next clips to an unfinished trial."""
+    with config.file_lock():   # an engine picked meanwhile waits, then wins
+        return _remove_locked()
+
+
+def _remove_locked() -> dict:
     state, locked = _read_licence()
     if locked:   # without the old state this PC's slot on the key could never be freed
         raise OSError("cloud.json could not be read")

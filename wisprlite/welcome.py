@@ -398,7 +398,10 @@ def show_welcome(existing: bool = False) -> bool:
         have_key = link(bottom, "I already have a licence key", lambda: open_key_box(),
                         role="caption", wrap_at=CARD_WRAP, pady=px((4, 0)))
     else:
-        def try_free():
+        def try_free():   # both buttons: things may have changed since they were drawn
+            if cloud.has_licence():   # activated here, but the choice could not be saved
+                choose("cloud")
+                return
             try:
                 trial = cloud.start_trial()
                 if trial["ended"]:  # an old trial: never say "You're on Cloud"
@@ -420,8 +423,7 @@ def show_welcome(existing: bool = False) -> bool:
             say(bottom, "No card, no sign-up. After 30 minutes you move to Free mode.",
                 fg=MUTED, role="caption", gap=4)
         else:
-            trial_btn = button(bottom, "Use Cloud", lambda: choose("cloud", trial=True),
-                               primary=True)
+            trial_btn = button(bottom, "Use Cloud", try_free, primary=True)
             trial_btn.holder.pack(fill="x")
             say(bottom, f"{cloud.trial_minutes(free)[1]} free minutes left.",
                 fg=MUTED, role="caption", gap=4)

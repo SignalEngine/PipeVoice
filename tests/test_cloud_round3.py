@@ -365,3 +365,198 @@ def test_23_a_locked_licence_file_stops_remove_and_activate_before_they_change_a
     assert not ok and message == "Could not read the saved key. Try again" and calls == []
     assert cloud._path().read_text(encoding="utf-8") == before
     assert config.Config.load().engine == "cloud"
+
+
+# --- round 7 ---------------------------------------------------------------
+
+def _drive_editor(monkeypatch, module, script):
+    import importlib
+    import tkinter as tk
+
+    from uistub import install_platform_stubs
+
+    install_platform_stubs()
+    try:
+        tk.Tk().destroy()
+    except tk.TclError:
+        pytest.skip("no display")
+
+    def mainloop(root, n=0):
+        def walk(w):
+            for c in w.winfo_children():
+                yield c
+                yield from walk(c)
+
+        root.update()
+        script(list(walk(root)))
+        next(w for w in walk(root) if w.winfo_class() == "TButton" and str(w.cget("text")) == "Save").invoke()
+
+    monkeypatch.setattr(tk.Misc, "mainloop", mainloop)
+    importlib.import_module("wisprlite." + module).main()
+
+
+def test_24_an_open_voices_window_does_not_undo_a_voice_changed_elsewhere(monkeypatch):
+    config.Config(voices=[{"name": "X", "engine": "cloud"}, {"name": "Y", "cleanup_instruction": "old"},
+                          {"name": "Gone"}]).save()
+
+    def script(widgets):
+        other = config.Config.load()
+        other.voices = [{"name": "X", "engine": "local"}, {"name": "Y", "cleanup_instruction": "old"},
+                        {"name": "New", "engine": "groq"}]
+        assert other.save()
+        box = next(w for w in widgets if w.winfo_class() == "TEntry" and w.get() == "old")
+        box.delete(0, "end")
+        box.insert(0, "mine")
+
+    _drive_editor(monkeypatch, "voices_editor", script)
+    got = {v["name"]: v for v in config.Config.load().voices}
+    assert got["X"]["engine"] == "local" and got["Y"]["cleanup_instruction"] == "mine"
+    assert sorted(got) == ["New", "X", "Y"]
+
+
+def test_25_an_open_app_profiles_window_does_not_undo_a_profile_changed_elsewhere(monkeypatch):
+    def prof(exe, voice):
+        return {"name": exe, "match": {"exe": exe}, "voice": voice}
+
+    voices = [{"name": "C", "engine": "cloud"}, {"name": "L", "engine": "local"}]
+    config.Config(voices=voices, profiles=[prof("a.exe", "C"), prof("b.exe", "L")]).save()
+
+    def script(widgets):
+        other = config.Config.load()
+        other.profiles = [prof("a.exe", "L"), prof("b.exe", "L")]
+        assert other.save()
+        box = next(w for w in widgets if w.winfo_class() == "TCombobox" and w.get() == "b.exe")
+        box.set("c.exe")
+
+    _drive_editor(monkeypatch, "profiles", script)
+    assert config.Config.load().profiles == [prof("a.exe", "L"), prof("c.exe", "L")]
+
+
+def test_26_the_lock_can_be_taken_again_by_its_own_thread_only():
+    import threading
+
+    busy = []
+
+    def other():
+        try:
+            with config.file_lock():
+                pass
+        except OSError:
+            busy.append(1)
+
+    with config.file_lock():
+        with config.file_lock():
+            pass
+        t = threading.Thread(target=other)
+        t.start()
+        t.join()
+    assert busy == [1]
+    other()
+    assert busy == [1]
+
+
+def test_27_an_engine_chosen_at_the_last_moment_is_not_overwritten(monkeypatch):
+    """The end of the trial, and Remove, read the engine and change it under one lock."""
+    import threading
+
+    from test_cloud import notice_app, set_trial
+
+    for act in ("end", "remove"):
+        config.Config(engine="cloud").save("engine")
+        if act == "end":
+            set_trial(used=1800, ended=True)
+            app = notice_app()
+            run = lambda: app._trial_notices("cloud")
+        else:
+            licence()
+            run = cloud.remove
+        real, threads = config.Config.load.__func__, []
+
+        def pick():
+            cfg = config.Config()
+            cfg._base = None
+            cfg = real(config.Config)
+            cfg.engine = "groq"
+            assert cfg.save("engine")
+
+        def load(cls):
+            cfg = real(cls)
+            if not threads:
+                t = threading.Thread(target=pick)
+                threads.append(t)
+                t.start()
+                t.join(0.3)    # without one lock the pick lands here and is then overwritten
+            return cfg
+
+        with monkeypatch.context() as m:
+            m.setattr(config.Config, "load", classmethod(load))
+            run()
+            threads[0].join()
+        assert config.Config.load().engine == "groq", act
+
+
+def test_28_a_moment_without_access_does_not_stick_in_the_engine_cache(monkeypatch):
+    from test_cloud import bare_app
+
+    cloud.start_trial()
+    app, answers = bare_app(), iter([True, False, False])
+    with monkeypatch.context() as m:
+        m.setattr(cloud, "has_access", lambda: next(answers))
+        app._get_engine("cloud")
+    assert app._get_engine("cloud").name == "cloud"
+
+
+def test_29_two_callers_build_one_engine():
+    import threading
+    import time
+
+    from test_cloud import bare_app
+
+    app, built = bare_app("local"), []
+
+    def build(name):
+        built.append(name)
+        time.sleep(0.1)
+        return object()
+
+    app._build_engine = build
+    threads = [threading.Thread(target=app._get_engine, args=("local",)) for _ in range(3)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert built == ["local"]
+
+
+def test_30_cloud_picked_again_after_the_end_says_why_it_went_back():
+    from test_cloud import notice_app, set_trial
+
+    set_trial(used=1800, ended=True, end_notified=True)
+    config.Config(engine="cloud").save()
+    app = notice_app()
+    app._trial_notices("cloud")
+    app._trial_notices("local")
+    assert config.Config.load().engine == "local"
+    assert len(app.notes) == 1 and "now on Free mode" in app.notes[0]
+
+
+def test_31_a_trial_id_with_a_newline_is_not_valid():
+    good = '{"id": "pvt_%s"}' % ("a" * 32)
+    assert cloud._parse_trial(good)
+    assert cloud._parse_trial(good.replace('"}', '\\n"}')) == {}
+
+
+def test_32_a_route_turned_off_while_the_request_is_built_uploads_nothing(server, monkeypatch):
+    licence()
+    config.Config(engine="cloud").save()
+    real = cloud.stt_url
+
+    def url():
+        cfg = config.Config.load()
+        cfg.engine = "local"
+        assert cfg.save("engine")
+        return real()
+
+    monkeypatch.setattr(cloud, "stt_url", url)
+    from wisprlite.engines.cloud_engine import CloudEngine
+    with pytest.raises(RuntimeError, match="Cloud is off"):
+        CloudEngine().start_session().finish(AUDIO)
+    assert server.requests == []
