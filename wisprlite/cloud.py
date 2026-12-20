@@ -277,7 +277,9 @@ def remove() -> dict:
 
     The engine goes first, and OSError when it cannot be saved: a licence removed with
     Cloud still on would move the next clips to an unfinished trial."""
-    state = load()
+    state, locked = _read_licence()
+    if locked:   # without the old state this PC's slot on the key could never be freed
+        raise OSError("cloud.json could not be read")
     cfg = config.Config.load()
     if cfg._read_failed:
         raise OSError("config.json could not be read")
@@ -310,7 +312,9 @@ def activate(key: str) -> tuple:
     key = (key or "").strip()
     if not key:
         return False, "Paste your licence key first"
-    state = load()
+    state, locked = _read_licence()
+    if locked:   # it may hold this very key: another activate would use another slot
+        return False, "Could not read the saved key. Try again"
     if state.get("key") == key and state.get("activation_id"):
         return True, "Active on this PC"  # another activate would use another slot
     label = platform.node() or "PC"

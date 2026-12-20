@@ -59,6 +59,7 @@ TRIAL_WARNING = "Free mode does not cancel your Cloud trial. Cancel it here befo
 TRIAL_WARNING_ON_TRIAL = ("The free trial does not cancel your paid Cloud trial. "
                           "Cancel it here before day 7 ↗")
 SAVE_FAILED = "Could not save your choice. Try again."
+TRIAL_USED = "Your 30 free minutes are used."
 TRIAL_START_FAILED = "Could not start the free trial. Use Free mode for now."
 LAST_LINE = "Press Done, then use your hotkey. Dictation starts when this window closes."
 UNFINISHED_TOAST = ("To finish Cloud: right-click PipeVoice → Get PipeVoice Cloud… "
@@ -399,7 +400,12 @@ def show_welcome(existing: bool = False) -> bool:
     else:
         def try_free():
             try:
-                cloud.start_trial()
+                trial = cloud.start_trial()
+                if trial["ended"]:  # an old trial: never say "You're on Cloud"
+                    start_error.config(text=TRIAL_USED)
+                    start_error.pack(anchor="w", pady=px((4, 0)))
+                    fit()
+                    return
             except Exception as exc:
                 log.warning("could not start the free trial: %s", type(exc).__name__)
                 start_error.config(text=TRIAL_START_FAILED)

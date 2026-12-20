@@ -2548,6 +2548,9 @@ def main(first_run: bool = False) -> None:
     save_btn.pack(side="right")
 
     def save_and_stay():
+        if cfg._read_failed:   # the form shows defaults, not the user's settings
+            save_btn.config(text="Not saved. Close and reopen Settings")
+            return
         ok = save(close=False)
         save_btn.config(text="Saved \u2713" if ok else "Not saved. Try again")
         root.after(1200, lambda: save_btn.config(text="Save"))

@@ -352,3 +352,16 @@ def test_22_the_refusal_text_stays_on_the_bar_and_fits(monkeypatch):
     assert app._fallback(AUDIO, RuntimeError("Cloud is off")) == "words"
     assert shown == ["Cloud off for this clip. Using Free mode."]
     assert all(len(t) <= 43 for t in app_mod.App._TRIAL_REFUSALS.values())
+
+
+def test_23_a_locked_licence_file_stops_remove_and_activate_before_they_change_anything(monkeypatch):
+    licence()
+    before, calls = cloud._path().read_text(encoding="utf-8"), []
+    monkeypatch.setattr(cloud, "_polar", lambda *a: calls.append(a) or {"id": "A2"})
+    monkeypatch.setattr(cloud, "_read_licence", lambda: ({}, True))
+    with pytest.raises(OSError):
+        cloud.remove()
+    ok, message = cloud.activate("PV-KEY")
+    assert not ok and message == "Could not read the saved key. Try again" and calls == []
+    assert cloud._path().read_text(encoding="utf-8") == before
+    assert config.Config.load().engine == "cloud"

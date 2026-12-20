@@ -2097,3 +2097,44 @@ def test_a_word_fix_added_in_meetings_then_deleted_stays_deleted(monkeypatch):
         assert config.Config.load().replacements == {"a": "b"}
 
     drive_settings(monkeypatch, script)
+
+
+# --- round 6 ---------------------------------------------------------------
+
+def test_settings_opened_on_a_locked_file_never_says_saved(monkeypatch):
+    """Its form shows defaults, so "Saved" could hide that Cloud is still on."""
+    config.Config(engine="cloud").save()
+    real, calls = config.Config.load.__func__, []
+
+    def load(cls):
+        calls.append(1)
+        cfg = real(cls)
+        if len(calls) == 1:
+            cfg = config.Config()
+            cfg._read_failed = True
+        return cfg
+
+    monkeypatch.setattr(config.Config, "load", classmethod(load))
+
+    def script(ui):
+        save = next(w for w in _walk_all(ui.root) if w.winfo_class() == "TButton"
+                    and str(w.cget("text")) == "Save")
+        save.invoke()
+        assert str(save.cget("text")) == "Not saved. Close and reopen Settings"
+        assert config.Config.load().engine == "cloud"
+
+    drive_settings(monkeypatch, script)
+
+
+def test_try_cloud_free_on_a_trial_that_already_ended_does_not_choose_cloud(monkeypatch):
+    config.Config(engine="local").save()
+
+    def script(ui):
+        tid = cloud.start_trial()["id"]      # it ended while this window was open
+        cloud.update_trial(tid, used=1800, ended=True)
+        ui.click("Try Cloud free")
+        assert "You're ready." not in ui.texts()
+        assert "Your 30 free minutes are used." in ui.texts()
+
+    drive(monkeypatch, script)
+    assert config.Config.load().engine == "local"
