@@ -1,5 +1,8 @@
 """Cloud flow: setup choices, the one-time welcome for updaters, checkout links."""
 
+import os
+import time
+
 import pytest
 from uistub import install_platform_stubs
 
@@ -2010,16 +2013,57 @@ def test_welcome_warns_about_a_cloud_voice_added_in_another_window(monkeypatch):
     assert config.Config.load().welcome_v2_seen
 
 
-def test_settings_save_writes_the_mode_the_form_shows(monkeypatch):
-    config.Config(engine="local", mode="ptt", sounds=True).save()
+def _tray_saves(**fields):
+    tray = config.Config.load()
+    for k, v in fields.items():
+        setattr(tray, k, v)
+    assert tray.save(*fields)
+    os.utime(config.CONFIG_PATH, (time.time() + 5, time.time() + 5))
+
+
+def test_settings_shows_and_keeps_what_the_tray_changed(monkeypatch):
+    from wisprlite import settings
+
+    config.Config(engine="local", mode="ptt", sounds=True, overlay=True).save()
+    toggle, ptt = dict(settings.MODES)["toggle"], dict(settings.MODES)["ptt"]
 
     def script(ui):
-        tray = config.Config.load()
-        tray.mode, tray.sounds = "toggle", False
-        assert tray.save()
+        def mode_box():
+            return next(w for w in _walk_all(ui.root) if w.winfo_class() == "TCombobox"
+                        and w.get() in (toggle, ptt))
+
+        _tray_saves(mode="toggle", sounds=False, overlay=False)
+        ui.root.event_generate("<FocusIn>")
+        ui.root.update()
+        assert mode_box().get() == toggle
         ui.click("Save")
         disk = config.Config.load()
-        assert (disk.mode, disk.sounds) == ("ptt", True)
+        assert (disk.mode, disk.sounds, disk.overlay) == ("toggle", False, False)
+        mode_box().set(ptt)          # a change made here wins, also after a failed save
+        real = config.Config.save
+        monkeypatch.setattr(config.Config, "save", lambda self, *a: False)
+        ui.click("Save")
+        monkeypatch.setattr(config.Config, "save", real)
+        next_save = "Not saved. Try again" if "Not saved. Try again" in ui.texts() else "Save"
+        ui.click(next_save)
+        assert config.Config.load().mode == "ptt"
+
+    drive_settings(monkeypatch, script)
+
+
+def test_minutes_used_meanwhile_update_the_text_and_keep_the_button(monkeypatch):
+    """A rebuilt button would swallow the click that gave the window the focus."""
+    tid = cloud.start_trial()["id"]
+    config.Config(engine="cloud").save()
+
+    def script(ui):
+        ui.root.update()
+        back = next(w for w in _walk_all(ui.root) if w.winfo_class() == "TButton"
+                    and str(w.cget("text")) == "Go back to Free mode")
+        cloud.update_trial(tid, used=190)
+        ui.root.event_generate("<FocusIn>")
+        ui.root.update()
+        assert back.winfo_exists() and any("3 of 30 free minutes used." in t for t in ui.texts())
 
     drive_settings(monkeypatch, script)
 

@@ -854,7 +854,7 @@ class App:
     # The bar shows 43 characters and cuts the START of anything longer (Overlay._fit).
     _TRIAL_REFUSALS = {"The free trial is not available right now": "Free trial unavailable. Using Free mode.",
                        "The free trial is busy": "Free trial is busy. Using Free mode.",
-                       "Cloud is off": "Cloud is off for this clip. Using Free mode."}
+                       "Cloud is off": "Cloud off for this clip. Using Free mode."}
 
     def _fallback_text(self, active_engine, err) -> str:
         """What the bar says while local redoes the clip. Only Cloud gets new words."""
@@ -890,7 +890,9 @@ class App:
             # load on every single thing you said. That is the "it got much
             # slower" people report when their key or quota goes bad.
             local = self._get_engine("local")
-            return local.start_session(on_partial=self.overlay.set_text).finish(audio)
+            # Local's own "Transcribing…" would wipe the reason we just gave for leaving Cloud.
+            partial = None if active_engine == "cloud" else self.overlay.set_text
+            return local.start_session(on_partial=partial).finish(audio)
         except Exception as exc:
             self._fail(f"{err} (local fallback: {exc})")
             return None

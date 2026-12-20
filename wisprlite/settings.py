@@ -1681,33 +1681,36 @@ def main(first_run: bool = False) -> None:
 
     cfg_seen = {"mtime": _cfg_mtime()}   # the file as this window opened
 
-    def _adopt_engine_from_disk():
-        """Show the engine on disk. False when it could not be read."""
+    followed = (("engine", engine_var, dict(engine_opts).get),   # the tray can change these too
+                ("mode", mode_var, lambda v: dict(MODES).get(v, MODES[0][1])),
+                ("overlay", overlay_var, bool), ("sounds", sounds_var, bool))
+
+    def _follow_disk():
+        """cfg is what this window last loaded, followed or saved. A control still on it was
+        not changed here, so another window's (or the tray's) choice on disk wins. False when
+        the file could not be read; a window opened on a locked file leaves its form alone."""
+        if cfg._read_failed:
+            return False
         disk = config.Config.load()
         if disk._read_failed:
             return False
-        cfg.engine = disk.engine
-        if cfg._base is not None:
-            cfg._base["engine"] = disk.engine   # adopted, not a change made here
-        engine_var.set(dict(engine_opts).get(disk.engine, engine_var.get()))
+        for name, var, show in followed:
+            if var.get() != show(getattr(cfg, name)):
+                continue
+            value = getattr(disk, name)
+            setattr(cfg, name, value)
+            if cfg._base is not None:
+                cfg._base[name] = value   # followed, not a change made here
+            if show(value) is not None:
+                var.set(show(value))
         return True
-
-    def _engine_from_disk():
-        """cfg.engine is what this window last loaded, synced or saved. A dropdown still on
-        it was not changed here, so another window's choice on disk wins. False when the
-        file could not be read; a window opened on a locked file leaves its form alone."""
-        if cfg._read_failed:
-            return False
-        if value_for(engine_var, engine_opts) != cfg.engine:
-            return True
-        return _adopt_engine_from_disk()
 
     def _on_focus(event):
         if event.widget is not root:
             return
         m = _cfg_mtime()
         if m != cfg_seen["mtime"]:
-            if _engine_from_disk() is not False:   # a failed read is tried again on the next focus
+            if _follow_disk():   # a failed read is tried again on the next focus
                 cfg_seen["mtime"] = m
         _cloud_draw_state()
 
@@ -1747,9 +1750,22 @@ def main(first_run: bool = False) -> None:
                      justify="left").pack(anchor="w", pady=px((0, 6)))
             return
         activating = str(cloud_activate_btn.cget("state")) == "disabled"
-        now = (licensed, on, partly, activating, tuple(trial.items()))
+        now = (licensed, on, partly, activating, bool(trial), bool(trial and trial["ended"]))
+        line = ""
+        if trial and not trial["ended"]:
+            used, left = cloud.trial_minutes(trial)
+            if on:
+                line = (f"Cloud is on. Your dictation goes to our server. "
+                        f"{used} of {int(trial['cap'] // 60)} free minutes used.")
+            else:
+                line = (("Cloud is off, except in the Voices or apps you set to Cloud. Those still send "
+                         "audio to our server. " if partly else "Cloud is off. ")
+                        + f"{left} free minutes left.")
         if now == cloud_drawn["state"]:
-            return  # a rebuild on focus would swallow the click that gave the focus
+            # Text only: a rebuild on focus would swallow the click that gave the focus.
+            if line and not licensed:
+                cloud_state.winfo_children()[0].config(text=line)
+            return
         cloud_drawn["state"] = now
         for w in cloud_state.winfo_children():
             w.destroy()
@@ -1783,15 +1799,10 @@ def main(first_run: bool = False) -> None:
                 "The first 7 days are free (card needed).")
             buttons(get)
         else:
-            used, left = cloud.trial_minutes(trial)
+            say(line)   # stays the first child: the minutes are updated in place
             if on:
-                say(f"Cloud is on. Your dictation goes to our server. "
-                    f"{used} of {int(trial['cap'] // 60)} free minutes used.")
                 buttons(("Go back to Free mode", lambda: _cloud_choose("local")), get, accent=1)
             else:
-                say(("Cloud is off, except in the Voices or apps you set to Cloud. Those still send "
-                     "audio to our server. " if partly else "Cloud is off. ")
-                    + f"{left} free minutes left.")
                 buttons(("Use Cloud", lambda: _cloud_choose("cloud")), get)
 
     _cloud_sync_links()
@@ -2400,8 +2411,8 @@ def main(first_run: bool = False) -> None:
     def save(close=True):
         # Config.save writes only what this window changed: Voices, profiles, the
         # knowledge folder and an untouched engine keep what another window saved.
-        _engine_from_disk()   # an untouched dropdown follows the disk
-        old_engine = cfg.engine
+        _follow_disk()   # untouched controls follow the disk
+        before = {name: getattr(cfg, name) for name, _var, _show in followed}
         cfg.engine = value_for(engine_var, engine_opts)
         cfg.mode = value_for(mode_var, MODES)
         cfg.output_mode = "clipboard" if cfg.output_mode == "clipboard" else "paste"
@@ -2499,13 +2510,12 @@ def main(first_run: bool = False) -> None:
         cfg.paste_speed = value_for(paste_speed_var, PASTE_SPEEDS)
         cfg.speech_notes = speech_notes_var.get().strip()
         cfg.replacements = fixes_from_lines(fixes_list.get(0, "end"))
-        engine_changed = cfg.engine != old_engine
-        # The tray can change these three while this form is open: write what the form shows.
-        saved = cfg.save("mode", "overlay", "sounds", *(("engine",) if engine_changed else ()))
-        if not saved:
-            cfg.engine = old_engine   # the dropdown still differs, so a retry writes the choice
-        elif not engine_changed:
-            _adopt_engine_from_disk()   # the form tells the truth about what is on disk
+        saved = cfg.save(*(name for name in before if getattr(cfg, name) != before[name]))
+        if saved:
+            _follow_disk()   # the form tells the truth about what is on disk
+        else:
+            for name, value in before.items():
+                setattr(cfg, name, value)   # the control still differs, so a retry writes the choice
         if not close:
             _cloud_draw_state()
         if oai_key_var.get().strip():

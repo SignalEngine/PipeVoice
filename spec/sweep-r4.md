@@ -2,7 +2,7 @@
 
 Round 4. Every text that says where audio goes was listed (`rg -i "cloud is off|free mode"`) and checked against a Voice or app profile that names Cloud:
 - Remove with a licence that cannot be deleted (`settings.py`, `cloud.LicenceNotRemoved`): no longer says Cloud is off; says a Voice or app set to Cloud still sends audio.
-- Overlay text for one refused clip (`app.py`): "Cloud is off for this clip".
+- Overlay text for one refused clip (`app.py`): "Cloud off for this clip".
 - Settings card: already says "except in the Voices or apps you set to Cloud". Activation text only says Cloud is on.
 - End-of-trial message (`app.py`): true for every route, an ended trial without a licence has no credential.
 
@@ -10,7 +10,7 @@ Round 4. Every text that says where audio goes was listed (`rg -i "cloud is off|
 
 - Welcome `choose`: loads the settings again before it applies the choice, so READY, the Cloud Voice line and the hotkey text match the file.
 - Settings `_set_engine`: already loads just before it saves.
-- Settings Save: writes Mode, overlay and sounds as the form shows them (the tray can change them meanwhile); the engine follows the disk when untouched; word fixes added from the Meetings tab update the form's base.
+- Settings: engine, Mode, overlay and sounds follow the disk on focus and on Save when untouched here; a change made here wins, also on a retry after a failed save (`_follow_disk`). Word fixes added from the Meetings tab update the form's base.
 
 ## Treating a failed settings write as a completed transition
 

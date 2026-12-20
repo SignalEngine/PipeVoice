@@ -315,3 +315,40 @@ def test_20_synced_words_that_cannot_be_saved_are_not_counted_as_synced(monkeypa
     with pytest.raises(OSError):
         cloud._apply(cfg, {"vocabulary": "new", "replacements": {}})
     assert cfg.vocabulary != "new"
+
+
+def test_21_a_first_start_never_overwrites_a_file_another_process_just_made(monkeypatch):
+    config.CONFIG_PATH.unlink()
+    real = config.Config.apply_starter_vocab
+
+    def other_process_first(self):
+        if not config.CONFIG_PATH.exists():
+            config.CONFIG_PATH.write_text(json.dumps({"hotkey": "f9", "engine": "cloud"}))
+        return real(self)
+
+    monkeypatch.setattr(config.Config, "apply_starter_vocab", other_process_first)
+    cfg = config.Config.load()
+    assert (cfg.hotkey, cfg.engine) == ("f9", "cloud")
+    disk = json.loads(config.CONFIG_PATH.read_text())
+    assert (disk["hotkey"], disk["engine"]) == ("f9", "cloud")
+
+
+def test_22_the_refusal_text_stays_on_the_bar_and_fits(monkeypatch):
+    app = notice_app("cloud")
+    shown = []
+    app._clip_engine, app._active = "cloud", {}
+    app.overlay = SimpleNamespace(set_state=lambda s, t="": shown.append(t), set_text=shown.append)
+    monkeypatch.setattr("wisprlite.engines.local_engine.model_on_disk", lambda *a: True)
+
+    class Local:
+        def start_session(self, on_partial=None):
+            def finish(audio):
+                if on_partial:
+                    on_partial("Transcribing (local)\u2026")
+                return "words"
+            return SimpleNamespace(finish=finish)
+
+    app._get_engine = lambda name=None: Local()
+    assert app._fallback(AUDIO, RuntimeError("Cloud is off")) == "words"
+    assert shown == ["Cloud off for this clip. Using Free mode."]
+    assert all(len(t) <= 43 for t in app_mod.App._TRIAL_REFUSALS.values())

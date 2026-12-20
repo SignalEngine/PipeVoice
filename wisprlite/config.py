@@ -340,7 +340,13 @@ class Config:
             cfg.apply_starter_vocab()
             cfg.paste_default_migrated = True   # born on paste; nothing to migrate
             cfg.meeting_hotkey_migrated = True
-            cfg.save()   # marker included, so it never runs twice
+            cfg._base = asdict(cfg)   # nothing here is a user's change: a file made meanwhile wins
+            if cfg.save():   # marker included, so it never runs twice
+                try:
+                    if json.loads(CONFIG_PATH.read_text(encoding="utf-8")) != asdict(cfg):
+                        return cls.load()
+                except (OSError, ValueError):
+                    pass
         return cfg
 
     def migrate_paste_default(self) -> bool:
