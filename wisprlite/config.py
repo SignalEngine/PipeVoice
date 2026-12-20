@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import sys
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -238,12 +239,27 @@ class Config:
     def meetings_keep(self, value: int) -> None:
         self.meeting_retention_sessions = int(value)
 
+    _read_failed = False   # no annotation: a plain attribute, not a dataclass field
+
     @classmethod
     def load(cls) -> "Config":
         cfg = cls()
+        text = None
         if CONFIG_PATH.exists():
+            for attempt in range(3):   # a locked file is not an empty one
+                try:
+                    text = CONFIG_PATH.read_text(encoding="utf-8")
+                    break
+                except OSError:
+                    if attempt < 2:
+                        time.sleep(0.05)
+            else:
+                cfg._read_failed = True   # defaults to look at, never to save
+                logging.getLogger("wisprlite").warning("config.json could not be read")
+                return cfg
+        if text is not None:
             try:
-                data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+                data = json.loads(text)
                 for k, v in data.items():
                     if hasattr(cfg, k):
                         current = getattr(cfg, k)
@@ -341,13 +357,18 @@ class Config:
                 "starter vocabulary could not be applied", exc_info=True)
             return False
 
-    def save(self) -> None:
+    def save(self) -> bool:
+        """True when the file was written; False when refused or failed."""
+        if self._read_failed:
+            logging.getLogger("wisprlite").warning("config not saved: the file could not be read")
+            return False
         try:
             tmp = CONFIG_PATH.with_suffix(".tmp")
             tmp.write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
             os.replace(tmp, CONFIG_PATH)
+            return True
         except Exception:
-            pass
+            return False
 
 
 def save_api_key(env_name: str, value: str) -> None:

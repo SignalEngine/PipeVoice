@@ -12,6 +12,7 @@ from __future__ import annotations
 from . import theme
 from .theme import px
 
+import logging
 import os
 import re
 import json
@@ -21,6 +22,8 @@ import webbrowser
 
 from . import (about, autostart, cleanup, config, history, meeting, meetings_tab,
                screenrec_tab, voices, vocab_mine, winui)
+
+log = logging.getLogger("wisprlite")
 
 ENGINES = [("gemini", "Gemini — free, one key does it all"),
            ("groq", "Groq Whisper — fast & cheap, top accuracy"),
@@ -725,7 +728,7 @@ def main(first_run: bool = False) -> None:
         _tab_w[_name] = (lbl, ul)
 
     def _get_cloud():
-        webbrowser.open(cloud.CHECKOUT_URL)
+        webbrowser.open(cloud.CHECKOUT_URL_SETTINGS)
         _show_cloud_card()  # where the licence box is
 
     def _show_cloud_card():
@@ -1615,20 +1618,20 @@ def main(first_run: bool = False) -> None:
 
     # --- PipeVoice Cloud ---
     from . import cloud, welcome
-    c = card("PipeVoice Cloud", "Dictation with one licence key instead of your own API keys. "
-             "7 days free (card needed), then £3/month or £25/year.")
+    c = card("PipeVoice Cloud", "Dictation with nothing to set up. 30 free minutes, no card. "
+             "Then £3 a month or £25 a year, first 7 days free (card needed).")
     cloud_card = c.master  # title and card: what _show_cloud_card scrolls to
     cloud_key_var = tk.StringVar()
-    tk.Label(c, text="Already signed up? Paste your key here.", bg=CARD, fg=MUTED,
-             font=theme.font("caption")).pack(anchor="w", padx=px(18), pady=px((12, 0)))
+    cloud_state = tk.Frame(c, bg=CARD)  # the free-trial block; packed by _cloud_draw_state
+    signed_up = tk.Label(c, text="Already signed up? Paste your key here.", bg=CARD, fg=MUTED,
+                         font=theme.font("caption"))
+    signed_up.pack(anchor="w", padx=px(18), pady=px((12, 0)))
     _cr = row(c, "Licence key", "Activating uses one of the 3 PCs on your key.")
     entry(_cr, cloud_key_var, width=26, show="•")
     cloud_activate_btn = ttk.Button(_cr, text="Activate")
     cloud_activate_btn.pack(side="left", padx=px((8, 0)))
     cloud_remove_btn = ttk.Button(_cr, text="Remove")
     cloud_remove_btn.pack(side="left", padx=px((8, 0)))
-    cloud_get_btn = ttk.Button(_cr, text="Get Cloud ↗",
-                               command=lambda: webbrowser.open(cloud.CHECKOUT_URL))
 
     def _portal_link(text):
         link = tk.Label(c, text=text, bg=CARD, fg=ACCENT, cursor="hand2",
@@ -1639,37 +1642,156 @@ def main(first_run: bool = False) -> None:
     _portal_link("Where's my key? Open my Polar account ↗").pack(
         anchor="w", padx=px(18), pady=px((0, 4)))
     cloud_cancel_link = _portal_link("Cancel or see next charge ↗")
-    cloud_status = tk.Label(c, text="Active on this PC" if cloud.has_licence() else "Not set up",
+    cloud_status = tk.Label(c, text="Active on this PC" if cloud.has_licence() else "",
                             bg=CARD, fg=MUTED, font=theme.font("caption"),
                             wraplength=px(540), justify="left")
     cloud_status.pack(anchor="w", padx=px(18), pady=px((0, 12)))
 
     def _cloud_sync_links():
         if cloud.has_licence():
-            cloud_get_btn.pack_forget()
             top_cloud_btn.pack_forget()
             cloud_cancel_link.pack(anchor="w", padx=px(18), pady=px((0, 4)),
                                    before=cloud_status)
         else:
-            cloud_get_btn.pack(side="left", padx=px((8, 0)))
             top_cloud_btn.pack(side="right", padx=px((0, 8)))
             cloud_cancel_link.pack_forget()
 
+    def _set_engine(name):
+        """Only the engine goes to disk, so unsaved edits in this form stay unsaved.
+        None (and the form and cfg left alone) when the file does not say what we wrote."""
+        disk = config.Config.load()
+        disk.engine = name
+        ok = disk.save()
+        if ok:
+            try:
+                ok = cloud.routing()[0] == (name == "cloud")
+            except Exception:
+                ok = False
+        if not ok:
+            cloud_status.config(text="Could not save your choice. Try again.")
+            return None
+        cfg.engine = name
+        engine_var.set(dict(engine_opts)[name])
+        return disk
+
+    def _cfg_mtime():
+        try:
+            return config.CONFIG_PATH.stat().st_mtime
+        except OSError:
+            return None
+
+    cfg_seen = {"mtime": _cfg_mtime()}   # the file as this window opened
+
+    def _engine_from_disk():
+        """cfg.engine is what this window last loaded, synced or saved. A dropdown still on
+        it was not changed here, so another window's choice on disk wins."""
+        if value_for(engine_var, engine_opts) != cfg.engine:
+            return
+        disk = config.Config.load()
+        if disk._read_failed:
+            return
+        cfg.engine = disk.engine
+        engine_var.set(dict(engine_opts).get(disk.engine, engine_var.get()))
+
+    def _on_focus(event):
+        if event.widget is not root:
+            return
+        m = _cfg_mtime()
+        if m != cfg_seen["mtime"]:
+            cfg_seen["mtime"] = m
+            _engine_from_disk()
+        _cloud_draw_state()
+
+    def _cloud_choose(name, start=False):
+        if str(cloud_activate_btn.cget("state")) == "disabled":
+            return  # a licence key is activating: its answer decides the engine
+        if start:
+            try:
+                cloud.start_trial()
+            except Exception as exc:
+                log.warning("could not start the free trial: %s", type(exc).__name__)
+                cloud_status.config(text="Could not start the free trial. Try again.")
+                return
+        cloud_status.config(text="")
+        _set_engine(name)   # says so itself when it could not save
+        _cloud_draw_state()
+
+    cloud_drawn = {"state": None}
+
+    def _cloud_draw_state():
+        """The free-trial block: four states, never drawn with a licence. The engine
+        on disk (not this form) says whether Cloud is on; an ended trial wins."""
+        licensed, trial = cloud.has_licence(), cloud.load_trial()
+        try:   # read-only: this never saves, and a locked file never looks like "Cloud is off"
+            on, partly = cloud.routing()   # partly: a Voice or app profile names Cloud
+        except Exception:
+            if cloud_drawn["state"] is not None:
+                return
+            on, partly = cfg.engine == "cloud", False
+        activating = str(cloud_activate_btn.cget("state")) == "disabled"
+        now = (licensed, on, partly, activating, tuple(trial.items()))
+        if now == cloud_drawn["state"]:
+            return  # a rebuild on focus would swallow the click that gave the focus
+        cloud_drawn["state"] = now
+        for w in cloud_state.winfo_children():
+            w.destroy()
+        if licensed:
+            cloud_state.pack_forget()
+            return
+        cloud_state.pack(anchor="w", fill="x", padx=px(18), pady=px((12, 0)), before=signed_up)
+
+        def say(text, fg=FG):
+            tk.Label(cloud_state, text=text, bg=CARD, fg=fg, font=theme.font("caption"),
+                     wraplength=px(540), justify="left").pack(anchor="w", pady=px((0, 6)))
+
+        def buttons(*pairs, accent=0):
+            bar = tk.Frame(cloud_state, bg=CARD)
+            bar.pack(anchor="w", pady=px((0, 6)))
+            for i, (label, command) in enumerate(pairs):
+                ttk.Button(bar, text=label, command=command,
+                           state="disabled" if activating and label != "Get Cloud" else "normal",
+                           style="Accent.TButton" if i == accent else "TButton").pack(
+                    side="left", padx=px((0, 8)))
+
+        get = ("Get Cloud", lambda: webbrowser.open(cloud.CHECKOUT_URL_SETTINGS))
+        if not trial:
+            say("More accurate than Free mode on fast speech. Cloud sends your audio to our "
+                "server to turn it into text. Free mode keeps it on this PC.")
+            buttons(("Try Cloud free", lambda: _cloud_choose("cloud", start=True)))
+            say("30 minutes of speech, no card. Then you go back to Free mode. "
+                "Cloud is £3 a month only if you choose it.", MUTED)
+        elif trial["ended"]:
+            say("You used your 30 free minutes. Keep Cloud for £3 a month. "
+                "The first 7 days are free (card needed).")
+            buttons(get)
+        else:
+            used, left = cloud.trial_minutes(trial)
+            if on:
+                say(f"Cloud is on. Your dictation goes to our server. "
+                    f"{used} of {int(trial['cap'] // 60)} free minutes used.")
+                buttons(("Go back to Free mode", lambda: _cloud_choose("local")), get, accent=1)
+            else:
+                say(("Cloud is off, except in the Voices or apps you set to Cloud. Those still send "
+                     "audio to our server. " if partly else "Cloud is off. ")
+                    + f"{left} free minutes left.")
+                buttons(("Use Cloud", lambda: _cloud_choose("cloud")), get)
+
     _cloud_sync_links()
+    _cloud_draw_state()
+    root.bind("<FocusIn>", _on_focus, add="+")
 
     def _cloud_done(ok, message):
         cloud_activate_btn.config(state="normal")
         cloud_remove_btn.config(state="normal")
         cloud_status.config(text=message)
         _cloud_sync_links()
+        _cloud_draw_state()
         if not ok:
             return
         cloud_key_var.set("")
-        # Only the engine goes to disk, so unsaved edits in this form stay unsaved.
-        disk = config.Config.load()
-        disk.engine = cfg.engine = "cloud"
-        disk.save()
-        engine_var.set(dict(engine_opts)["cloud"])
+        disk = _set_engine("cloud")
+        if disk is None:
+            return
         k = welcome._pretty(disk.hotkey)
         how = (f"press {k}, speak, then press {k} again." if disk.mode == "toggle"
                else f"hold {k}, speak, then let go.")
@@ -1680,9 +1802,14 @@ def main(first_run: bool = False) -> None:
         cloud_activate_btn.config(state="disabled")
         cloud_remove_btn.config(state="disabled")
         cloud_status.config(text="Activating…")
+        _cloud_draw_state()   # the card's buttons go grey
 
         def work():
-            result = cloud.activate(key)
+            try:
+                result = cloud.activate(key)
+            except Exception as exc:
+                log.warning("cloud activation failed: %s", type(exc).__name__)
+                result = (False, "Activation failed. Try again later")
             root.after(0, lambda: _cloud_done(*result))
         threading.Thread(target=work, daemon=True).start()
 
@@ -1692,8 +1819,9 @@ def main(first_run: bool = False) -> None:
             cfg.engine = cloud.ENGINE_AFTER_REMOVE
         if value_for(engine_var, engine_opts) == "cloud":
             engine_var.set(dict(engine_opts)[cfg.engine])
-        cloud_status.config(text="Not set up")
+        cloud_status.config(text="")
         _cloud_sync_links()
+        _cloud_draw_state()
         # Not a daemon: closing Settings must not cut off freeing the slot.
         threading.Thread(target=cloud.deactivate, args=(state,)).start()
 
@@ -2234,14 +2362,19 @@ def main(first_run: bool = False) -> None:
     def save(close=True):
         # Don't clobber app profiles edited in the separate Profiles window.
         try:
-            cfg.profiles = config.Config.load().profiles
+            disk = config.Config.load()
+            if not disk._read_failed:   # defaults from a locked file are not the user's profiles
+                cfg.profiles = disk.profiles
         except Exception:
             pass
         # don't clobber voices edited in the separate Voices window
         try:
-            cfg.voices = config.Config.load().voices
+            disk = config.Config.load()
+            if not disk._read_failed:
+                cfg.voices = disk.voices
         except Exception:
             pass
+        _engine_from_disk()   # an untouched dropdown must not write an old engine
         cfg.engine = value_for(engine_var, engine_opts)
         cfg.mode = value_for(mode_var, MODES)
         cfg.output_mode = "clipboard" if cfg.output_mode == "clipboard" else "paste"
@@ -2332,8 +2465,9 @@ def main(first_run: bool = False) -> None:
         # writing config while this form still holds the value it opened with. An
         # untouched field must not save that stale value over the new one.
         _kd = knowledge_dir_var.get().strip()
-        cfg.knowledge_dir = (config.Config.load().knowledge_dir
-                             if _kd == (cfg.knowledge_dir or "").strip() else _kd)
+        _disk = config.Config.load()
+        cfg.knowledge_dir = (_disk.knowledge_dir if _kd == (cfg.knowledge_dir or "").strip()
+                             and not _disk._read_failed else _kd)
         cfg.knowledge_url = knowledge_url_var.get().strip()
         cfg.live_answers = bool(live_answers_var.get())
         cfg.meeting_topic_cards = bool(topic_cards_var.get())
@@ -2341,7 +2475,9 @@ def main(first_run: bool = False) -> None:
         cfg.paste_speed = value_for(paste_speed_var, PASTE_SPEEDS)
         cfg.speech_notes = speech_notes_var.get().strip()
         cfg.replacements = fixes_from_lines(fixes_list.get(0, "end"))
-        cfg.save()
+        saved = cfg.save()
+        if not close:
+            _cloud_draw_state()
         if oai_key_var.get().strip():
             config.save_api_key("OPENAI_API_KEY", oai_key_var.get())
         if dg_key_var.get().strip():
@@ -2363,6 +2499,7 @@ def main(first_run: bool = False) -> None:
             pass
         if close:
             root.destroy()
+        return saved
 
     # Save keeps the window OPEN. Closing on save makes it impossible to change
     # two things in a row, and forces a reopen just to check the change stuck.
@@ -2371,8 +2508,8 @@ def main(first_run: bool = False) -> None:
     save_btn.pack(side="right")
 
     def save_and_stay():
-        save(close=False)
-        save_btn.config(text="Saved \u2713")
+        ok = save(close=False)
+        save_btn.config(text="Saved \u2713" if ok else "Not saved. Try again")
         root.after(1200, lambda: save_btn.config(text="Save"))
 
     save_btn.config(command=save_and_stay)

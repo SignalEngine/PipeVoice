@@ -61,7 +61,7 @@ def test_a_new_install_that_saw_the_welcome_never_sees_it_again(monkeypatch):
 # --- READY step text -------------------------------------------------------
 
 def ready(choice, trial=False, **fields):
-    return " ".join(welcome.ready_lines(config.Config(**fields), choice, trial_started=trial))
+    return " ".join(welcome.ready_lines(config.Config(**fields), choice, checkout_opened=trial))
 
 
 def test_ready_shows_the_real_hotkey():
@@ -126,7 +126,7 @@ def test_ready_trial_end_date_comes_before_the_cancel_link(monkeypatch):
             return cls(2026, 11, 29)
 
     monkeypatch.setattr(welcome.datetime, "date", Day)
-    lines = welcome.ready_lines(config.Config(), "cloud", trial_started=True)
+    lines = welcome.ready_lines(config.Config(), "cloud", checkout_opened=True)
     end = "If you just started your free week, it ends on 6 December."
     assert lines.index(end) < lines.index(welcome.CANCEL_LINK)
     assert not any("it ends on" in line for line in
@@ -240,7 +240,8 @@ def drive(monkeypatch, script, existing=False):
 
 
 FREE_LINK = "Or use Free mode for now"
-START = "Start free week"
+START = "Subscribe"
+OLD_START = "Start free week"  # the ended-trial card's button, as before the trial
 HAVE_KEY = "I already have a licence key"
 KEY_LINK = "Can't find your key? ↗"
 
@@ -250,11 +251,12 @@ def test_cards_view(monkeypatch):
         texts = ui.texts()
         for want in ("WELCOME TO PIPEVOICE", "Talk faster than you type.",
                      "You can change this any time in Settings.",
-                     "PipeVoice Cloud", "7 DAYS FREE",
-                     "Best accuracy. Nothing to set up. Then £3 a month or £25 a year.",
-                     "Card needed. Nothing is charged for 7 days. Cancel any time.",
+                     "PipeVoice Cloud", "30 MINUTES FREE",
+                     "Best accuracy. Nothing to set up.",
                      "Your audio is turned into text on our server.",
-                     "Opens checkout in your browser. Keep this window open.",
+                     "Try Cloud free",
+                     "No card, no sign-up. After 30 minutes you move to Free mode.",
+                     "Subscribe", HAVE_KEY,
                      "Free mode", "FREE", "Free forever. Your voice never leaves this PC.",
                      "Less accurate on fast speech.", "Use free mode",
                      "Advanced setup", "I'll set up later"):
@@ -520,7 +522,7 @@ def test_successful_activation_reaches_ready_on_cloud(monkeypatch):
         assert str(ui.find("Use free mode").cget("state")) == "disabled"
         release.set()
         ui.wait_for("You're ready.")
-        ui.opened.clear()  # activate() pressed Start free week first
+        ui.opened.clear()  # activate() pressed Subscribe first
         ui.click("Cancel or see next charge ↗")
         assert ui.opened == [cloud.PORTAL_URL]
         ui.click("Done")
@@ -1100,6 +1102,7 @@ def test_the_tray_menu_refreshes_when_the_licence_file_changes(monkeypatch):
 
     monkeypatch.setattr(app.time, "sleep", sleep)
     fake = types.SimpleNamespace(
+        cfg=config.Config(),
         _stop=stop, _meeting_active=False, _reload_config=lambda: None,
         tray=types.SimpleNamespace(update=lambda: refreshed.append(len(tick))))
     app.App._watch_config(fake)
@@ -1294,3 +1297,614 @@ def test_get_cloud_lands_with_the_cloud_card_in_view(monkeypatch, route):
     gc.collect()
     if failures:
         raise failures[0]
+
+
+# --- Free trial: the first screen, READY and Settings ------------------------
+
+TRY = "Try Cloud free"
+NO_CARD = "No card, no sign-up. After 30 minutes you move to Free mode."
+
+
+def trial_state(**fields):
+    t = cloud.start_trial()
+    if fields:
+        cloud.update_trial(t["id"], **fields)
+    return t
+
+
+@pytest.fixture(autouse=True)
+def no_leaked_signup_flag():
+    welcome.unfinished_signup = False
+    yield
+    welcome.unfinished_signup = False
+
+
+def test_first_screen_without_a_trial_offers_the_free_minutes(monkeypatch):
+    def script(ui):
+        texts = ui.texts()
+        for want in ("30 MINUTES FREE", TRY, NO_CARD, "Subscribe", HAVE_KEY,
+                     "Best accuracy. Nothing to set up."):
+            assert want in texts, (want, texts)
+        assert OLD_START not in texts and "7 DAYS FREE" not in texts
+
+    drive(monkeypatch, script)
+
+
+def test_try_cloud_free_starts_the_trial_opens_nothing_and_is_not_an_unfinished_signup(monkeypatch):
+    def script(ui):
+        ui.click(TRY)
+        texts = ui.texts()
+        assert "You're ready." in texts
+        assert "You're on PipeVoice Cloud. 30 free minutes, no card." in texts
+        assert ("Your audio goes to our server only while Cloud is on. "
+                "When the minutes end, Free mode takes over on this PC.") in texts
+        assert welcome.CANCEL_LINK not in texts and not any("7" in t and "free week" in t for t in texts)
+        assert not any(t.startswith("The free trial does not cancel") for t in texts)
+        assert ui.opened == []  # no checkout, no network
+        ui.click("Done")
+
+    assert drive(monkeypatch, script) is False
+    assert cloud.load_trial()["id"].startswith("pvt_") and config.Config.load().engine == "cloud"
+    assert welcome.unfinished_signup is False
+
+
+def test_ready_on_a_trial_lines_are_in_order(monkeypatch):
+    cfg = config.Config(hotkey="f9", mode="ptt")
+    trial_state(used=600)
+    lines = welcome.ready_lines(cfg, "cloud", on_trial=True)
+    assert lines == [
+        "You're on PipeVoice Cloud. 20 free minutes, no card.",
+        "Click in any text box. Hold F9, speak, then let go.",
+        "No words? Allow the microphone in Windows Settings → Privacy & security.",
+        "PipeVoice lives in the tray by the clock. Right-click it for Settings.",
+        "Your audio goes to our server only while Cloud is on. "
+        "When the minutes end, Free mode takes over on this PC.",
+        welcome.LAST_LINE]
+    both = welcome.ready_lines(cfg, "cloud", checkout_opened=True, on_trial=True)
+    assert both[-2] == ("The free trial does not cancel your paid Cloud trial. "
+                        "Cancel it here before day 7 ↗")
+
+
+def test_subscribe_then_try_free_keeps_the_unfinished_signup_rule(monkeypatch):
+    def script(ui):
+        ui.click("Subscribe")
+        assert ui.opened == [cloud.CHECKOUT_URL_WELCOME]
+        ui.click(TRY)
+        assert "The free trial does not cancel your paid Cloud trial. Cancel it here before day 7 ↗" \
+            in ui.texts()
+        ui.click("Done")
+
+    drive(monkeypatch, script)
+    assert welcome.unfinished_signup is False  # Done does not set it, as today
+
+
+def test_closing_after_subscribe_still_flags_the_reminder(monkeypatch):
+    def script(ui):
+        ui.click("Subscribe")
+        ui.click("I'll set up later")
+
+    drive(monkeypatch, script)
+    assert welcome.unfinished_signup is True and not cloud.load_trial()
+
+
+def test_an_active_trial_card(monkeypatch):
+    trial_state(used=720)
+
+    def script(ui):
+        texts = ui.texts()
+        for want in ("30 MINUTES FREE", "Use Cloud", "18 free minutes left.", "Subscribe", HAVE_KEY):
+            assert want in texts, (want, texts)
+        assert TRY not in texts
+        ui.click("Use Cloud")
+        assert "You're on PipeVoice Cloud. 18 free minutes, no card." in ui.texts()
+
+    drive(monkeypatch, script)
+    assert config.Config.load().engine == "cloud"
+
+
+def test_an_ended_trial_card_is_the_old_card(monkeypatch):
+    trial_state(used=1800, ended=True)
+
+    def script(ui):
+        texts = ui.texts()
+        for want in ("7 DAYS FREE", OLD_START, "Best accuracy. Nothing to set up. Then £3 a month or £25 a year.",
+                     "Opens checkout in your browser. Keep this window open.", HAVE_KEY):
+            assert want in texts, (want, texts)
+        assert TRY not in texts and "Subscribe" not in texts
+        ui.click(OLD_START)
+        assert ui.opened == [cloud.CHECKOUT_URL_WELCOME]
+
+    drive(monkeypatch, script)
+
+
+def test_a_trial_that_cannot_start_says_so_and_all_buttons_still_work(monkeypatch):
+    def broken():
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cloud, "start_trial", broken)
+
+    def script(ui):
+        ui.click(TRY)
+        texts = ui.texts()
+        assert "Could not start the free trial. Use Free mode for now." in texts
+        assert "You're ready." not in texts and TRY in texts
+        ui.click("Use free mode")
+        assert "You're ready." in ui.texts()
+
+    drive(monkeypatch, script)
+    assert config.Config.load().engine == "local" and not cloud.load_trial()
+
+
+@pytest.mark.parametrize("state", ["none", "active", "ended"])
+def test_the_cards_fit_a_720px_screen_with_and_without_the_key_box(monkeypatch, state):
+    if state == "active":
+        trial_state(used=60)
+    elif state == "ended":
+        trial_state(used=1800, ended=True)
+    screen(monkeypatch, 720)
+    first = {"none": TRY, "active": "Use Cloud", "ended": OLD_START}[state]
+    link = OLD_START if state == "ended" else "Subscribe"
+
+    def script(ui):
+        ui.root.update()
+        assert ui.root.winfo_height() <= 640
+        for text in (first, link, HAVE_KEY, "Use free mode", "Advanced setup", "I'll set up later"):
+            fit = fully_visible(ui, text)
+            assert fit, f"{state}: {text}: {fit!r}"
+        ui.click(link)
+        ui.root.update()
+        assert ui.root.winfo_height() <= 640
+        for text in (first, link, "Activate", KEY_LINK, "Use free mode"):
+            fit = fully_visible(ui, text)
+            assert fit, f"{state}, key box open, {text}: {fit!r}"
+        ui.click(first) if state == "none" else None
+        ui.root.update()
+        if state == "none":
+            assert ui.root.winfo_height() <= 640
+            assert fully_visible(ui, "Done")
+
+    drive(monkeypatch, script)
+
+
+# --- Settings, Cloud card ---------------------------------------------------
+
+def drive_settings(monkeypatch, script, select=None):
+    import gc
+    import threading
+    import tkinter as tk
+
+    from uistub import install_platform_stubs
+
+    install_platform_stubs()
+    try:
+        tk.Tk().destroy()
+    except tk.TclError:
+        pytest.skip("no display")
+    from wisprlite import settings, updater
+
+    monkeypatch.setattr(updater, "recent_releases", lambda *a: [])
+    monkeypatch.delenv("PV_TAB", raising=False)
+    monkeypatch.delenv("PV_SELECT", raising=False)
+    monkeypatch.setenv("PV_TAB", "Settings")
+    if select:
+        monkeypatch.setenv("PV_SELECT", select)
+    opened, failures = [], []
+    monkeypatch.setattr("webbrowser.open", lambda url, *a, **k: opened.append(url))
+    before = set(threading.enumerate())
+
+    def walk(widget):
+        for child in widget.winfo_children():
+            yield child
+            yield from walk(child)
+
+    class UI:
+        def __init__(self, root):
+            self.root, self.opened = root, opened
+
+        def texts(self):
+            self.root.update()
+            return [str(w.cget("text")) for w in walk(self.root)
+                    if "text" in w.keys() and w.winfo_ismapped()]
+
+        def click(self, text):
+            self.root.update()
+            next(w for w in walk(self.root) if w.winfo_class() == "TButton"
+                 and str(w.cget("text")) == text and w.winfo_ismapped()).invoke()
+            self.root.update()
+
+    def user(root, n=0):
+        try:
+            script(UI(root))
+        except BaseException as exc:
+            failures.append(exc)
+        for thread in set(threading.enumerate()) - before:
+            thread.join(10)
+        root.destroy()
+
+    monkeypatch.setattr(tk.Misc, "mainloop", user)
+    settings.main()
+    gc.collect()
+    if failures:
+        raise failures[0]
+
+
+NONE_TEXT = ("More accurate than Free mode on fast speech. Cloud sends your audio to our server "
+             "to turn it into text. Free mode keeps it on this PC.")
+NONE_SUB = ("30 minutes of speech, no card. Then you go back to Free mode. "
+            "Cloud is £3 a month only if you choose it.")
+ENDED_TEXT = ("You used your 30 free minutes. Keep Cloud for £3 a month. "
+              "The first 7 days are free (card needed).")
+
+
+def test_settings_no_trial_then_try_cloud_free(monkeypatch):
+    config.Config(engine="local").save()
+
+    def script(ui):
+        texts = ui.texts()
+        assert NONE_TEXT in texts and NONE_SUB in texts and TRY in texts
+        assert "Not set up" not in texts and "Get Cloud ↗" not in texts
+        assert texts.index(NONE_TEXT) < texts.index("Already signed up? Paste your key here.")
+        ui.click(TRY)
+        texts = ui.texts()
+        assert "Cloud is on. Your dictation goes to our server. 0 of 30 free minutes used." in texts
+        assert "Go back to Free mode" in texts and NONE_TEXT not in texts
+        assert ui.opened == []  # no other window
+
+    drive_settings(monkeypatch, script)
+    assert config.Config.load().engine == "cloud" and cloud.load_trial()
+
+
+def test_settings_engine_buttons_change_only_the_engine(monkeypatch):
+    trial_state(used=720)
+    config.Config(engine="cloud", hotkey="f9").save()
+
+    def script(ui):
+        assert "Cloud is on. Your dictation goes to our server. 12 of 30 free minutes used." in ui.texts()
+        ui.click("Go back to Free mode")
+        assert "Cloud is off. 18 free minutes left." in ui.texts()
+        assert config.Config.load().engine == "local"
+        ui.click("Use Cloud")
+        assert config.Config.load().engine == "cloud"
+        ui.click("Get Cloud")
+        assert ui.opened == [cloud.CHECKOUT_URL_SETTINGS]
+
+    drive_settings(monkeypatch, script)
+    assert config.Config.load().hotkey == "f9"
+    assert cloud.load_trial()["used"] == 720  # minutes stay
+
+
+def test_settings_ended_wins_over_the_engine_on_disk_and_licence_hides_the_block(monkeypatch):
+    trial_state(used=1800, ended=True)
+    config.Config(engine="cloud").save()
+
+    def script(ui):
+        texts = ui.texts()
+        assert ENDED_TEXT in texts and TRY not in texts and "Use Cloud" not in texts
+        assert texts.count("Get Cloud") >= 1
+
+    drive_settings(monkeypatch, script)
+    monkeypatch.setattr(cloud, "has_licence", lambda: True)
+
+    def licensed(ui):
+        texts = ui.texts()
+        assert ENDED_TEXT not in texts and TRY not in texts and NONE_TEXT not in texts
+
+    drive_settings(monkeypatch, licensed)
+
+
+def test_settings_start_failure_shows_the_message_and_changes_nothing(monkeypatch):
+    def broken():
+        raise OSError("read only")
+
+    monkeypatch.setattr(cloud, "start_trial", broken)
+    config.Config(engine="local").save()
+
+    def script(ui):
+        ui.click(TRY)
+        assert "Could not start the free trial. Try again." in ui.texts()
+        assert TRY in ui.texts()
+
+    drive_settings(monkeypatch, script)
+    assert config.Config.load().engine == "local"
+
+
+def test_settings_block_redraws_when_the_window_gets_focus(monkeypatch):
+    trial_state(used=60)
+    config.Config(engine="local").save()
+
+    def script(ui):
+        assert "Cloud is off. 29 free minutes left." in ui.texts()
+        cloud.update_trial(cloud.load_trial()["id"], used=1800, ended=True)  # the app ended it
+        ui.root.event_generate("<FocusIn>")
+        assert ENDED_TEXT in ui.texts()
+
+    drive_settings(monkeypatch, script)
+
+
+def test_settings_focus_keeps_the_same_buttons_when_nothing_changed(monkeypatch):
+    """A rebuild on focus would swallow the click that gave the window the focus."""
+    cloud.start_trial()
+    config.Config(engine="cloud").save()
+
+    def script(ui):
+        ui.root.update()
+
+        def find(text):
+            stack = [ui.root]
+            while stack:
+                w = stack.pop()
+                if w.winfo_class() == "TButton" and str(w.cget("text")) == text and w.winfo_ismapped():
+                    return w
+                stack.extend(w.winfo_children())
+
+        back = find("Go back to Free mode")
+        ui.root.event_generate("<FocusIn>")
+        ui.root.update()
+        assert back.winfo_exists()
+        assert str(back.cget("style")) == "TButton"  # Get Cloud is the highlighted one
+
+    drive_settings(monkeypatch, script)
+
+
+def test_settings_remove_and_activate_redraw_the_block(monkeypatch):
+    import threading
+    import tkinter as tk
+
+    go, calls = threading.Event(), []
+
+    def activate(key):
+        go.wait(5)
+        cloud.save({"key": "PV-KEY"})
+        return True, "Active on this PC"
+
+    monkeypatch.setattr(cloud, "activate", activate)
+    monkeypatch.setattr(cloud, "deactivate", lambda state: None)
+    real_after = tk.Misc.after
+
+    def after(self, ms, func=None, *args):
+        # Tk refuses a worker's after() while the test, not mainloop, runs the window
+        if threading.current_thread() is not threading.main_thread():
+            return calls.append(func)
+        return real_after(self, ms, func, *args)
+
+    monkeypatch.setattr(tk.Misc, "after", after)
+
+    def script(ui):
+        assert TRY in ui.texts()
+        ui.click("Activate")
+        ui.click(TRY)  # ignored while the key activates
+        assert cloud.load_trial() == {}
+        go.set()
+        for _ in range(250):  # other workers (the update check) post here too
+            while calls:
+                calls.pop(0)()
+            if TRY not in ui.texts():
+                break
+            threading.Event().wait(0.02)
+        assert TRY not in ui.texts()
+        ui.click("Remove")
+        assert TRY in ui.texts()
+
+    drive_settings(monkeypatch, script)
+
+
+def test_settings_says_when_a_voice_still_uses_cloud(monkeypatch):
+    trial_state(used=720)
+    config.Config(engine="local", voices=[{"name": "Email", "engine": "cloud"}]).save()
+
+    def script(ui):
+        assert ("Cloud is off, except in the Voices or apps you set to Cloud. Those still send "
+                "audio to our server. 18 free minutes left.") in ui.texts()
+
+    drive_settings(monkeypatch, script)
+
+
+def test_the_trial_button_waits_for_the_activation(monkeypatch):
+    import threading
+
+    release = threading.Event()
+    monkeypatch.setattr(cloud, "activate", lambda key: (release.wait(5), (False, "Key not found"))[1])
+
+    def script(ui):
+        ui.activate("PV-KEY")
+        assert str(ui.find(TRY).cget("state")) == "disabled"
+        ui.find(TRY).invoke()
+        assert cloud.load_trial() == {}
+        release.set()
+        ui.wait_for("Key not found")
+        assert str(ui.find(TRY).cget("state")) == "normal"
+        close_window(ui)
+
+    drive(monkeypatch, script)
+
+
+# --- round 2: Settings and Welcome --------------------------------------------
+
+def _combo(ui):
+    from tkinter import ttk
+    ui.root.update()
+    from wisprlite.settings import ENGINES
+    labels = [label for _, label in ENGINES]
+    return next(w for w in _walk_all(ui.root) if isinstance(w, ttk.Combobox)
+                and list(w.cget("values")) == labels)
+
+
+def _walk_all(widget):
+    for child in widget.winfo_children():
+        yield child
+        yield from _walk_all(child)
+
+
+def test_settings_opens_with_null_voices_and_profiles(monkeypatch, tmp_path):
+    trial_state(used=720)
+    (tmp_path / "config.json").write_text(
+        '{"engine": "local", "voices": null, "profiles": null}', encoding="utf-8")
+
+    def script(ui):
+        assert "Cloud is off. 18 free minutes left." in ui.texts()
+
+    drive_settings(monkeypatch, script)
+
+
+def test_settings_focus_does_not_load_the_config_when_the_file_did_not_change(monkeypatch):
+    trial_state()
+    config.Config(engine="local").save()
+
+    def script(ui):
+        ui.root.update()
+        loads = []
+        real = config.Config.load.__func__
+        monkeypatch.setattr(config.Config, "load", classmethod(lambda cls: (loads.append(1), real(cls))[1]))
+        for _ in range(3):
+            ui.root.event_generate("<FocusIn>")
+            ui.root.update()
+        assert loads == []
+
+    drive_settings(monkeypatch, script)
+
+
+def test_settings_a_crashing_activation_gives_the_buttons_back(monkeypatch):
+    import threading
+    import tkinter as tk
+
+    calls = []
+
+    def boom(key):
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(cloud, "activate", boom)
+    real_after = tk.Misc.after
+
+    def after(self, ms, func=None, *args):
+        if threading.current_thread() is not threading.main_thread():
+            return calls.append(func)
+        return real_after(self, ms, func, *args)
+
+    monkeypatch.setattr(tk.Misc, "after", after)
+
+    def script(ui):
+        ui.click("Activate")
+        assert str(next(w for w in _walk_all(ui.root) if w.winfo_class() == "TButton"
+                        and str(w.cget("text")) == TRY).cget("state")) == "disabled"
+        for _ in range(250):
+            while calls:
+                calls.pop(0)()
+            if "Activation failed. Try again later" in ui.texts():
+                break
+            threading.Event().wait(0.02)
+        assert "Activation failed. Try again later" in ui.texts()
+        assert all(str(w.cget("state")) == "normal" for w in _walk_all(ui.root)
+                   if w.winfo_class() == "TButton" and str(w.cget("text")) == TRY)
+
+    drive_settings(monkeypatch, script)
+
+
+def test_an_older_window_with_an_untouched_dropdown_keeps_the_engine_from_disk(monkeypatch):
+    trial_state()
+    config.Config(engine="local").save()
+
+    def script(ui):
+        config.Config(engine="groq").save()  # another window chose it
+        ui.click("Save")
+        assert config.Config.load().engine == "groq"
+
+    drive_settings(monkeypatch, script)
+
+
+def test_a_dropdown_changed_in_this_window_wins_and_save_redraws_the_card(monkeypatch):
+    trial_state()
+    config.Config(engine="local").save()
+
+    def script(ui):
+        assert "Cloud is off. 30 free minutes left." in ui.texts()
+        box = _combo(ui)
+        box.set(dict(__import__("wisprlite.settings", fromlist=["ENGINES"]).ENGINES)["cloud"])
+        ui.click("Save")
+        assert config.Config.load().engine == "cloud"
+        assert any(t.startswith("Cloud is on.") for t in ui.texts())
+
+    drive_settings(monkeypatch, script)
+
+
+def test_a_save_that_cannot_write_says_so_and_the_card_stays_true(monkeypatch):
+    trial_state()
+    config.Config(engine="local").save()
+
+    def script(ui):
+        monkeypatch.setattr(config.Config, "save", lambda self: False)
+        ui.click("Use Cloud")
+        texts = ui.texts()
+        assert "Could not save your choice. Try again." in texts
+        assert "Cloud is off. 30 free minutes left." in texts
+        ui.click("Save")
+        assert "Not saved. Try again" in ui.texts() and "Saved \u2713" not in ui.texts()
+
+    drive_settings(monkeypatch, script)
+
+
+def test_free_mode_with_a_cloud_voice_adds_one_line_and_without_one_it_does_not(monkeypatch):
+    LINE = "The Voices or apps you set to Cloud still send audio to our server."
+    assert LINE in welcome.ready_lines(config.Config(), "local", cloud_voices=True)
+    assert LINE not in welcome.ready_lines(config.Config(), "local")
+    assert LINE not in welcome.ready_lines(config.Config(), "cloud", cloud_voices=True)
+    trial_state()
+    config.Config(engine="gemini", voices=[{"name": "V", "engine": "cloud"}]).save()
+
+    def with_voice(ui):
+        ui.click("Use free mode")
+        assert LINE in ui.texts(), ui.texts()
+
+    drive(monkeypatch, with_voice, existing=True)
+    config.Config(engine="gemini").save()
+
+    def without(ui):
+        ui.click("Use free mode")
+        assert LINE not in ui.texts() and "You're ready." in ui.texts()
+
+    drive(monkeypatch, without, existing=True)
+
+
+@pytest.mark.parametrize("how", ["button", "licence"])
+def test_a_choice_that_cannot_be_saved_says_so_and_can_be_tried_again(monkeypatch, how):
+    """READY promises where the audio goes, so it must not show before the choice is on disk."""
+    real, broken = config.Config.save, {"on": False}
+    monkeypatch.setattr(config.Config, "save",
+                        lambda self: False if broken["on"] else real(self))
+    monkeypatch.setattr(cloud, "activate", lambda key: (True, "Active on this PC"))
+
+    def script(ui):
+        broken["on"] = True
+        if how == "button":
+            ui.click("Use free mode")
+        else:
+            ui.click("I already have a licence key")
+            ui.activate("PV-KEY")
+            ui.wait_for(welcome.SAVE_FAILED)
+        assert welcome.SAVE_FAILED in ui.texts() and "You're ready." not in ui.texts()
+        broken["on"] = False
+        ui.click("Use free mode")
+        assert "You're ready." in ui.texts()
+
+    drive(monkeypatch, script)
+    assert config.Config.load().engine == "local"
+
+
+def test_welcome_opened_on_a_locked_config_still_saves_the_choice(monkeypatch):
+    config.Config(engine="cloud", hotkey="f9").save()
+    real, calls = config.Config.load.__func__, []
+
+    def load(cls):
+        calls.append(1)
+        cfg = real(cls)
+        cfg._read_failed = len(calls) == 1
+        return cfg
+
+    monkeypatch.setattr(config.Config, "load", classmethod(load))
+
+    def script(ui):
+        ui.click("Use free mode")
+        assert "You're ready." in ui.texts()
+
+    drive(monkeypatch, script)
+    disk = config.Config.load()
+    assert (disk.engine, disk.hotkey) == ("local", "f9")
