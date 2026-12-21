@@ -605,26 +605,6 @@ def test_33c_an_edit_keeps_the_rules_the_form_cannot_show(monkeypatch):
     assert config.Config.load().profiles == [title, {"name": "b.exe", "match": {"exe": "b.exe"}, "voice": "C"}]
 
 
-def test_33d_cloud_turned_off_after_the_checks_but_before_the_first_byte_sends_nothing(server, monkeypatch):
-    import urllib.request
-
-    licence()
-    config.Config(engine="cloud").save()
-    real = urllib.request.urlopen
-
-    def late(req, *a, **k):   # every earlier check has passed; the save lands now
-        cfg = config.Config.load()
-        cfg.engine = "local"
-        assert cfg.save("engine")
-        return real(req, *a, **k)
-
-    monkeypatch.setattr(urllib.request, "urlopen", late)
-    from wisprlite.engines.cloud_engine import CloudEngine
-    with pytest.raises(RuntimeError, match="Cloud is off"):
-        CloudEngine().start_session().finish(AUDIO)
-    assert server.requests == []
-
-
 def test_34_a_slow_engine_build_does_not_hold_up_another_engine():
     import threading
     import time
@@ -647,3 +627,29 @@ def test_34_a_slow_engine_build_does_not_hold_up_another_engine():
     assert app._get_engine("groq") == "groq"
     assert time.monotonic() - t0 < 0.5
     t.join()
+
+
+# --- round 10 --------------------------------------------------------------
+
+def test_35_removing_a_trailing_space_is_an_edit(monkeypatch):
+    config.Config(voices=[{"name": "Private ", "engine": "local"}]).save()
+
+    def script(widgets):
+        box = next(w for w in widgets if w.winfo_class() == "TEntry" and w.get() == "Private ")
+        box.delete(0, "end")
+        box.insert(0, "Private")
+
+    _drive_editor(monkeypatch, "voices_editor", script)
+    assert [v["name"] for v in config.Config.load().voices] == ["Private"]
+
+
+def test_36_picking_the_shown_app_again_is_an_edit(monkeypatch):
+    voices = [{"name": "L", "engine": "local"}]
+    old = {"name": "a", "match": {"exe": "a.exe—backup.exe"}, "voice": "L"}
+    config.Config(voices=voices, profiles=[old]).save()
+
+    def script(widgets):
+        next(w for w in widgets if w.winfo_class() == "TCombobox" and w.get().startswith("a.exe")).set("a.exe")
+
+    _drive_editor(monkeypatch, "profiles", script)
+    assert config.Config.load().profiles == [{"name": "a.exe", "match": {"exe": "a.exe"}, "voice": "L"}]

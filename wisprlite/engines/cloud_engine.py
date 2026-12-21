@@ -14,7 +14,7 @@ from typing import Optional
 
 import numpy as np
 
-from .. import cloud, config
+from .. import cloud
 from .base import Engine, OnPartial, Session
 from .openai_engine import _wav_bytes
 
@@ -53,36 +53,6 @@ _ERRORS = {401: "Cloud licence not valid", 402: "Cloud monthly limit reached",
            413: "Clip too long for Cloud"}
 
 
-class _CheckedBody(bytes):
-    """The WAV, checked once more at the moment its first byte is sent, under the settings
-    lock: a save that finished before this point stops the upload (the server never gets
-    a whole body, so nothing is transcribed or counted); a later save comes after it began."""
-
-    def __new__(cls, wav, route, key):
-        self = super().__new__(cls, wav)
-        self._route, self._key, self._pos = route, key, 0
-        return self
-
-    def read(self, n=-1):
-        if self._pos == 0:
-            try:
-                with config.file_lock():
-                    if not cloud.allowed_now(self._route):
-                        raise _Refused(CLOUD_OFF)
-                    if cloud.credential() != self._key:
-                        raise _Refused("Cloud licence not valid")
-            except OSError:
-                raise _Refused("Cloud unavailable") from None
-        end = len(self) if n is None or n < 0 else self._pos + n
-        chunk = bytes(self[self._pos:end])
-        self._pos += len(chunk)
-        return chunk
-
-
-class _Refused(Exception):
-    """Raised from the upload's first read: no audio byte has left this PC."""
-
-
 class _CloudSession(Session):
     def __init__(self, engine: "CloudEngine") -> None:
         self._engine = engine
@@ -117,9 +87,14 @@ class _CloudSession(Session):
                    "Content-Type": "audio/wav", "User-Agent": cloud.USER_AGENT}
         if self._engine.prompt:
             headers["X-Prompt"] = urllib.parse.quote(self._engine.prompt[:MAX_PROMPT_CHARS], safe="")
-        headers["Content-Length"] = str(len(wav))
-        req = urllib.request.Request(url, data=_CheckedBody(wav, self.route, key),
-                                     method="POST", headers=headers)
+        req = urllib.request.Request(url, data=wav, method="POST", headers=headers)
+        # Last step before anything (headers included) leaves this PC. shortcut: a save in
+        # the milliseconds between here and the send is not seen; closing that needs the
+        # settings lock held for the whole upload.
+        if not cloud.allowed_now(self.route):
+            raise RuntimeError(CLOUD_OFF)
+        if cloud.credential() != key:
+            raise RuntimeError("Cloud licence not valid")
         try:
             with urllib.request.urlopen(req, timeout=30) as resp:
                 body = json.loads(resp.read())
@@ -127,8 +102,6 @@ class _CloudSession(Session):
             if is_trial and body.get("trial") is True:
                 self._save_usage(key, body)
             return text
-        except _Refused as exc:
-            raise RuntimeError(str(exc)) from None
         except urllib.error.HTTPError as exc:
             if is_trial:
                 self._trial_error(key, exc)

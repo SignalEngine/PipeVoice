@@ -471,16 +471,24 @@ class Config:
 
 
 def editor_list(cards, row) -> list:
-    """What a list editor saves: a card left as it was keeps its item exactly as read
+    """What a list editor saves: a card nobody wrote to keeps its item exactly as read
     (fields the form cannot show stay); an edited or new card saves its form row."""
     out = []
     for card in cards:
-        r = row(card)
-        if card.get("orig") is not None and r == card["shown"]:
+        if card.get("orig") is not None and not card.get("touched"):
             out.append(card["orig"])
-        elif r:
+        elif (r := row(card)):
             out.append(r)
     return out
+
+
+def watch_card(card) -> None:
+    """Mark a card touched on any write to one of its fields, even one that keeps the same
+    text after trimming: equal after normalising is not proof nobody edited it."""
+    import tkinter as tk
+    for v in list(card.values()):
+        if isinstance(v, tk.Variable):
+            v.trace_add("write", lambda *_a, c=card: c.__setitem__("touched", True))
 
 
 def save_editor_list(field: str, opened: list, out: list) -> str:

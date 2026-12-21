@@ -16,6 +16,6 @@ No card, no sign-up. Build spec: `spec/BUILD-app-trial.md`.
 ## Not verified
 No Windows run. The Settings window stealing focus on screen 8 is untested on a real desktop.
 
-**Turning Cloud off mid-dictation (2026-12-21):** every upload checks the route and the key again, under the settings lock, at the moment its first audio byte is sent. A save that finished before that point stops the upload (the request is cut off before any audio, so nothing is transcribed or counted). A save after it is ordered after the upload began.
+**Turning Cloud off mid-dictation (2026-12-21):** each upload checks the route and the key again as the last step before anything (headers included) leaves the PC. Known limit: a save in the few milliseconds between that check and the send is not seen, so that one part is sent. Closing it fully needs the settings lock held for the whole upload.
 
-**Voices and App profiles windows:** an untouched window saves nothing. If another window saved the same list since this one opened, Save refuses ("Close and reopen"); no merge. A card left as it was is saved exactly as read, so rules the form cannot show (title rules, title filters) stay.
+**Voices and App profiles windows:** a card counts as edited on any change to one of its fields (even one that only removes a space); an untouched window saves nothing. If another window saved the same list since this one opened, Save refuses ("Close and reopen"); no merge. A card left as it was is saved exactly as read, so rules the form cannot show (title rules, title filters) stay.

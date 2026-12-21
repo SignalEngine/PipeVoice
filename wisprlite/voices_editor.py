@@ -207,7 +207,7 @@ def main() -> None:
         })
 
     for card in cards:
-        card["shown"] = row(card)
+        config.watch_card(card)
 
     def save():
         # Only this list, and only if no other window saved it since this one opened.

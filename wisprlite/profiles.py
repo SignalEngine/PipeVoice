@@ -235,7 +235,7 @@ def main() -> None:
         return ({"name": exe, "match": {"exe": exe}, "voice": card["voice"].get()})
 
     for card in cards:
-        card["shown"] = row(card)
+        config.watch_card(card)
 
     def save():
         # Only this list, and only if no other window saved it since this one opened.
