@@ -27,3 +27,14 @@
 
 ## Test harness
 - One full run aborted inside Tk garbage collection while About's update thread from an earlier test was still alive (test_prep_popup). Not product code; the next full run finished: 9 failed (same as base), 1214 passed.
+
+# Round 10 (2026-12-21)
+
+## Sending user data before checking whether the Cloud route permits the request (P1)
+- `_CheckedBody` removed: the route and key checks are again the last statements before `urlopen`, so a refused part sends nothing at all (no headers, vocabulary, language or length). The fake server records header-only requests again, so test 32's `requests == []` catches a header leak.
+
+## Releasing the settings lock between permission validation and the first audio write (P1)
+- DECIDED by James 2026-12-21 ("Accept the gap"): known limit, not a defect to re-report. A millisecond gap between the last check and the send remains; closing it means holding the settings lock across the upload. Documented as a known limit in vault/Features/cloud.md and a `shortcut:` comment in `_send`.
+
+## Treating equal values after normalization as proof that the user left a field untouched (P1)
+- `config.watch_card`: any write to a card's Tk variable marks it touched; `editor_list` keeps the item as read only for untouched cards. Covers trailing-space names, exe text normalised to the same value, re-picking the shown Voice, stripped instructions and substituted dropdown values (all are variable writes). Tests 35, 36.
