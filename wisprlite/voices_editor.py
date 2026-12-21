@@ -183,46 +183,38 @@ def main() -> None:
     for v in (cfg.voices or []):
         if isinstance(v, dict):
             add_card(v)
+            cards[-1]["orig"] = v   # kept as read unless edited
     if not cfg.voices:
         add_card()
 
-    def collect():
-        out = []
-        for card in cards:
-            name = card["name"].get().strip()
-            if not name:
-                continue
-            style = _value_for(card["style"].get(), STYLES)
-            ae_key = _value_for(card["auto_enter"].get(), AUTO)   # "leave"/"yes"/"no"
-            auto_enter = None if ae_key == "leave" else (ae_key == "yes")
-            ac_key = _value_for(card["ai_cleanup"].get(), CLEANUP)  # "leave"/"on"/"off"
-            ai_cleanup = None if ac_key == "leave" else (ac_key == "on")
-            out.append({
-                "name": name,
-                "cleanup_style": style,
-                "cleanup_instruction": card["instruction"].get().strip(),
-                "engine": _value_for(card["engine"].get(), ENGINES),
-                "auto_enter": auto_enter,
-                "output_mode": _value_for(card["output"].get(), OUTPUTS),
-                "ai_cleanup": ai_cleanup,
-            })
-        return out
+    def row(card):
+        name = card["name"].get().strip()
+        if not name:
+            return None
+        style = _value_for(card["style"].get(), STYLES)
+        ae_key = _value_for(card["auto_enter"].get(), AUTO)   # "leave"/"yes"/"no"
+        auto_enter = None if ae_key == "leave" else (ae_key == "yes")
+        ac_key = _value_for(card["ai_cleanup"].get(), CLEANUP)  # "leave"/"on"/"off"
+        ai_cleanup = None if ac_key == "leave" else (ac_key == "on")
+        return ({
+            "name": name,
+            "cleanup_style": style,
+            "cleanup_instruction": card["instruction"].get().strip(),
+            "engine": _value_for(card["engine"].get(), ENGINES),
+            "auto_enter": auto_enter,
+            "output_mode": _value_for(card["output"].get(), OUTPUTS),
+            "ai_cleanup": ai_cleanup,
+        })
 
-    shown = collect()
+    for card in cards:
+        card["shown"] = row(card)
 
     def save():
-        # Reload first so we only change `voices`, and in it only what was edited here:
-        # another window may have saved meanwhile.
-        try:
-            with config.file_lock():
-                fresh = config.Config.load()
-                fresh.voices = config.merge_list(collect(), shown, cfg.voices, fresh.voices,
-                                              lambda v: v.get("name"))
-                saved = not fresh._read_failed and fresh.save("voices")
-        except OSError:
-            saved = False
-        if not saved:   # keep the window open: closing would lose the edits
-            save_error.config(text="Could not save. Try again.")
+        # Only this list, and only if no other window saved it since this one opened.
+        result = config.save_editor_list("voices", cfg.voices, config.editor_list(cards, row))
+        if result in ("failed", "changed"):   # keep the window open: closing would lose the edits
+            save_error.config(text="Not saved: Voices were changed in another window. Close and reopen."
+                              if result == "changed" else "Could not save. Try again.")
             return
         root.destroy()
 

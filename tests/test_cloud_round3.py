@@ -390,46 +390,48 @@ def _drive_editor(monkeypatch, module, script):
         root.update()
         script(list(walk(root)))
         next(w for w in walk(root) if w.winfo_class() == "TButton" and str(w.cget("text")) == "Save").invoke()
+        try:   # a refused save keeps the window open; later tests need it gone
+            root.destroy()
+        except tk.TclError:
+            pass
 
     monkeypatch.setattr(tk.Misc, "mainloop", mainloop)
     importlib.import_module("wisprlite." + module).main()
 
 
-def test_24_an_open_voices_window_does_not_undo_a_voice_changed_elsewhere(monkeypatch):
-    config.Config(voices=[{"name": "X", "engine": "cloud"}, {"name": "Y", "cleanup_instruction": "old"},
-                          {"name": "Gone"}]).save()
+def test_24_an_open_voices_window_never_undoes_a_voice_changed_elsewhere(monkeypatch):
+    config.Config(voices=[{"name": "X", "engine": "cloud"}, {"name": "Y", "cleanup_instruction": "old"}]).save()
+    newer = [{"name": "X", "engine": "local"}, {"name": "Y", "cleanup_instruction": "old"}]
 
     def script(widgets):
         other = config.Config.load()
-        other.voices = [{"name": "X", "engine": "local"}, {"name": "Y", "cleanup_instruction": "old"},
-                        {"name": "New", "engine": "groq"}]
+        other.voices = newer
         assert other.save()
         box = next(w for w in widgets if w.winfo_class() == "TEntry" and w.get() == "old")
         box.delete(0, "end")
         box.insert(0, "mine")
 
     _drive_editor(monkeypatch, "voices_editor", script)
-    got = {v["name"]: v for v in config.Config.load().voices}
-    assert got["X"]["engine"] == "local" and got["Y"]["cleanup_instruction"] == "mine"
-    assert sorted(got) == ["New", "X", "Y"]
+    assert config.Config.load().voices == newer          # refused, nothing written
 
 
-def test_25_an_open_app_profiles_window_does_not_undo_a_profile_changed_elsewhere(monkeypatch):
+def test_25_an_open_app_profiles_window_never_undoes_a_rule_added_elsewhere(monkeypatch):
     def prof(exe, voice):
         return {"name": exe, "match": {"exe": exe}, "voice": voice}
 
     voices = [{"name": "C", "engine": "cloud"}, {"name": "L", "engine": "local"}]
-    config.Config(voices=voices, profiles=[prof("a.exe", "C"), prof("b.exe", "L")]).save()
+    config.Config(voices=voices, profiles=[prof("notepad.exe", "C")]).save()
+    newer = [{"name": "private", "match": {"title_contains": "Private"}, "voice": "L"}, prof("notepad.exe", "C")]
 
     def script(widgets):
         other = config.Config.load()
-        other.profiles = [prof("a.exe", "L"), prof("b.exe", "L")]
+        other.profiles = newer
         assert other.save()
-        box = next(w for w in widgets if w.winfo_class() == "TCombobox" and w.get() == "b.exe")
-        box.set("c.exe")
+        box = next(w for w in widgets if w.winfo_class() == "TCombobox" and w.get().startswith("notepad.exe"))
+        box.set("code.exe")
 
     _drive_editor(monkeypatch, "profiles", script)
-    assert config.Config.load().profiles == [prof("a.exe", "L"), prof("c.exe", "L")]
+    assert config.Config.load().profiles == newer
 
 
 def test_26_the_lock_can_be_taken_again_by_its_own_thread_only():
@@ -564,14 +566,63 @@ def test_32_a_route_turned_off_while_the_request_is_built_uploads_nothing(server
 
 # --- round 8 ---------------------------------------------------------------
 
-def test_33_merge_keeps_repeated_names_apart():
-    a, b = {"name": "P", "engine": "local"}, {"name": "P", "engine": "local"}
-    changed = {"name": "P", "engine": "cloud"}
-    key = lambda v: v.get("name")
-    # another window changed only the 2nd "P"; this one changed nothing
-    assert config.merge_list([a, b], [a, b], [a, b], [a, changed], key) == [a, changed]
-    # this window changed the 1st; another removed the 2nd
-    assert config.merge_list([changed, b], [a, b], [a, b], [a], key) == [changed]
+def test_33_an_untouched_save_writes_nothing_and_keeps_what_the_form_cannot_show(monkeypatch):
+    voices = [{"name": "Private ", "engine": "cloud"}, {"name": "Private", "engine": "local"}]
+    title = {"name": "t", "match": {"title_contains": "Private"}, "voice": "Private"}
+    exe = {"name": "n", "match": {"exe": "notepad.exe", "title_contains": "x"}, "voice": "Private"}
+    config.Config(voices=voices, profiles=[title, exe]).save()
+    _drive_editor(monkeypatch, "voices_editor", lambda w: None)
+    _drive_editor(monkeypatch, "profiles", lambda w: None)
+    disk = json.loads(config.CONFIG_PATH.read_text())   # (load itself may add starter words)
+    assert disk["voices"] == voices and disk["profiles"] == [title, exe]
+
+
+def test_33b_removing_one_duplicate_after_another_window_saved_is_refused(monkeypatch):
+    two = [{"name": "P", "engine": "cloud", "output_mode": "paste"},
+           {"name": "P", "engine": "cloud", "output_mode": "clipboard"}]
+    config.Config(voices=two).save()
+    newer = [dict(v, engine="local") for v in two]
+
+    def script(widgets):
+        other = config.Config.load()
+        other.voices = newer
+        assert other.save()
+        next(w for w in widgets if w.winfo_class() == "TButton" and "Remove" in str(w.cget("text"))).invoke()
+
+    _drive_editor(monkeypatch, "voices_editor", script)
+    assert config.Config.load().voices == newer
+
+
+def test_33c_an_edit_keeps_the_rules_the_form_cannot_show(monkeypatch):
+    title = {"name": "t", "match": {"title_contains": "Private"}, "voice": "L"}
+    voices = [{"name": "C", "engine": "cloud"}, {"name": "L", "engine": "local"}]
+    config.Config(voices=voices, profiles=[title, {"name": "a.exe", "match": {"exe": "a.exe"}, "voice": "C"}]).save()
+
+    def script(widgets):
+        next(w for w in widgets if w.winfo_class() == "TCombobox" and w.get().startswith("a.exe")).set("b.exe")
+
+    _drive_editor(monkeypatch, "profiles", script)
+    assert config.Config.load().profiles == [title, {"name": "b.exe", "match": {"exe": "b.exe"}, "voice": "C"}]
+
+
+def test_33d_cloud_turned_off_after_the_checks_but_before_the_first_byte_sends_nothing(server, monkeypatch):
+    import urllib.request
+
+    licence()
+    config.Config(engine="cloud").save()
+    real = urllib.request.urlopen
+
+    def late(req, *a, **k):   # every earlier check has passed; the save lands now
+        cfg = config.Config.load()
+        cfg.engine = "local"
+        assert cfg.save("engine")
+        return real(req, *a, **k)
+
+    monkeypatch.setattr(urllib.request, "urlopen", late)
+    from wisprlite.engines.cloud_engine import CloudEngine
+    with pytest.raises(RuntimeError, match="Cloud is off"):
+        CloudEngine().start_session().finish(AUDIO)
+    assert server.requests == []
 
 
 def test_34_a_slow_engine_build_does_not_hold_up_another_engine():

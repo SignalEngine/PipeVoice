@@ -470,31 +470,37 @@ class Config:
             return False
 
 
-def merge_list(mine, shown, opened, disk, key) -> list:
-    """What an editor of a whole list may save. `shown` is what its form said when it
-    opened and `opened` the file then. An item not touched in the form keeps what is on
-    disk now, so an old window cannot undo (or bring back) what another one changed."""
-    if disk == opened:
-        return mine
-    disk = [i for i in disk or [] if isinstance(i, dict)]
+def editor_list(cards, row) -> list:
+    """What a list editor saves: a card left as it was keeps its item exactly as read
+    (fields the form cannot show stay); an edited or new card saves its form row."""
+    out = []
+    for card in cards:
+        r = row(card)
+        if card.get("orig") is not None and r == card["shown"]:
+            out.append(card["orig"])
+        elif r:
+            out.append(r)
+    return out
 
-    def keyed(items):   # the 2nd item named "X" is ("X", 1): names may repeat
-        seen, out = {}, []
-        for i in items:
-            k = key(i)
-            seen[k] = seen.get(k, -1) + 1
-            out.append(((k, seen[k]), i))
-        return out
 
-    was, now = dict(keyed(shown)), dict(keyed(disk))
-    out, mine_keys = [], set()
-    for k, item in keyed(mine):
-        mine_keys.add(k)
-        if was.get(k) != item:
-            out.append(item)
-        elif k in now:
-            out.append(now[k])
-    return out + [i for k, i in keyed(disk) if k not in was and k not in mine_keys]
+def save_editor_list(field: str, opened: list, out: list) -> str:
+    """Save one list from an editor window: "same" (nothing to save), "saved", "changed"
+    (another window saved this list since this one opened: nothing written; merging
+    first-match lists could route a clip somewhere nobody chose) or "failed"."""
+    opened = [i for i in opened or [] if isinstance(i, dict)]
+    if out == opened:
+        return "same"
+    try:
+        with file_lock():
+            fresh = Config.load()
+            if fresh._read_failed:
+                return "failed"
+            if [i for i in getattr(fresh, field) or [] if isinstance(i, dict)] != opened:
+                return "changed"
+            setattr(fresh, field, out)
+            return "saved" if fresh.save(field) else "failed"
+    except OSError:
+        return "failed"
 
 
 def save_api_key(env_name: str, value: str) -> None:

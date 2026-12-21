@@ -601,7 +601,10 @@ class Fake:
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
                 size = int(self.headers.get("Content-Length") or 0)
-                fake.requests.append((self.headers.get("Authorization"), self.rfile.read(size)))
+                body = self.rfile.read(size)
+                if len(body) < size:   # the client stopped before sending the audio: nothing uploaded
+                    return
+                fake.requests.append((self.headers.get("Authorization"), body))
                 code, body = fake.replies.pop(0) if fake.replies else (200, {"text": "hi"})
                 raw = json.dumps(body).encode()
                 self.send_response(code)

@@ -1983,6 +1983,12 @@ def test_the_voices_and_profiles_editors_stay_open_when_the_save_fails(monkeypat
                 yield from walk(c)
 
         root.update()
+        # an untouched window saves nothing: add a card so there is something to save
+        next(w for w in walk(root) if w.winfo_class() == "TButton" and str(w.cget("text")).startswith("+ Add")).invoke()
+        for w in walk(root):
+            if w.winfo_class() in ("TEntry", "TCombobox") and not w.get():
+                w.insert(0, "added.exe")
+                break
         next(w for w in walk(root) if w.winfo_class() == "TButton" and str(w.cget("text")) == button).invoke()
         root.update()
         seen["open"] = bool(root.winfo_exists())

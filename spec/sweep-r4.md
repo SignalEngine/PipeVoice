@@ -18,3 +18,17 @@ Round 4. Every text that says where audio goes was listed (`rg -i "cloud is off|
 - End of trial: the engine changes in memory only when it is saved; the next clip tries again.
 - Activate: a key that cannot be saved gives its PC slot back. Word sync: not recorded as synced when the save failed. Meetings: word fix and docs folder.
 - Left as they are: Read Aloud's remembered mode, the one-time markers, and the offline and skip choices in `keyprompt.py` (asked again at the next start). Trial counters on this PC are for display; the server's reply corrects them.
+
+# Round 9 (2026-12-21)
+
+## Checking upload permission separately from starting the upload (P1)
+- `cloud_engine._CheckedBody`: the WAV is a bytes object whose first `read()` (called by http.client when the body starts to go out) takes `config.file_lock`, re-checks `cloud.allowed_now(route)` and that the credential is unchanged, and raises `_Refused` otherwise. Settings, tray, editors and trial changes all save under that lock, so a save either finishes before the check (nothing sent; the request ends after the headers with no audio) or comes after the upload began. The lock is never held across network I/O. One sender for every path (`_send`): hotkey, clipboard, Voices, app profiles, agent PTT, hands-free. Test 33d: a save landing after every earlier check, just before the upload, sends no audio.
+
+## Rebuilding first-match routes from an unchanged form instead of preserving the saved order and values (P1)
+- `merge_list` deleted. `config.editor_list`: a card left as it was saves its item exactly as read (trailing-space names, title-only rules, title filters). `config.save_editor_list`: untouched → no write; disk list changed since this window opened → refuse, nothing written; else write. Callers: voices_editor and profiles only (`rg merge_list|editor_list`). Tests 24, 25 (title-only prepend), 33 (untouched save, "Private " and title filters), 33c (an edit keeps the other rules).
+
+## Using a duplicate's changing position as its identity across concurrent edits (P1)
+- No identity is used any more: any change by another window refuses the save (test 33b: removing one duplicate after another window saved).
+
+## Holding a shared lock across slow initialization (P2, round 8)
+- `_build_engine` has one caller, inside the per-engine lock (app.py:281): warm-up, fallback and clips all go through `_get_engine`.

@@ -224,33 +224,25 @@ def main() -> None:
     for p in (cfg.profiles or []):
         if isinstance(p, dict):
             add_card((p.get("match") or {}).get("exe", ""), p.get("voice", ""))
+            cards[-1]["orig"] = p   # kept as read (title rules too) unless edited
     if not cfg.profiles:
         add_card()
 
-    def collect():
-        out = []
-        for card in cards:
-            exe = card["exe"].get().split("—")[0].strip().lower()
-            if not exe:
-                continue
-            out.append({"name": exe, "match": {"exe": exe}, "voice": card["voice"].get()})
-        return out
+    def row(card):
+        exe = card["exe"].get().split("—")[0].strip().lower()
+        if not exe:
+            return None
+        return ({"name": exe, "match": {"exe": exe}, "voice": card["voice"].get()})
 
-    shown = collect()
+    for card in cards:
+        card["shown"] = row(card)
 
     def save():
-        # Reload first so we only change `profiles`, and in it only what was edited here:
-        # another window may have saved meanwhile.
-        try:
-            with config.file_lock():
-                fresh = config.Config.load()
-                fresh.profiles = config.merge_list(collect(), shown, cfg.profiles, fresh.profiles,
-                                              lambda p: (p.get("match") or {}).get("exe", ""))
-                saved = not fresh._read_failed and fresh.save("profiles")
-        except OSError:
-            saved = False
-        if not saved:   # keep the window open: closing would lose the edits
-            save_error.config(text="Could not save. Try again.")
+        # Only this list, and only if no other window saved it since this one opened.
+        result = config.save_editor_list("profiles", cfg.profiles, config.editor_list(cards, row))
+        if result in ("failed", "changed"):   # keep the window open: closing would lose the edits
+            save_error.config(text="Not saved: App profiles were changed in another window. Close and reopen."
+                              if result == "changed" else "Could not save. Try again.")
             return
         root.destroy()
 

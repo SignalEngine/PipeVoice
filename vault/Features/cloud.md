@@ -16,4 +16,6 @@ No card, no sign-up. Build spec: `spec/BUILD-app-trial.md`.
 ## Not verified
 No Windows run. The Settings window stealing focus on screen 8 is untested on a real desktop.
 
-**Known limit (2026-12-21):** turning Cloud off (main engine, a Voice or an app profile) stops every part that has not started uploading. A part whose upload starts in the same instant as the save can still be sent. Closing that fully would lock Settings for the whole upload.
+**Turning Cloud off mid-dictation (2026-12-21):** every upload checks the route and the key again, under the settings lock, at the moment its first audio byte is sent. A save that finished before that point stops the upload (the request is cut off before any audio, so nothing is transcribed or counted). A save after it is ordered after the upload began.
+
+**Voices and App profiles windows:** an untouched window saves nothing. If another window saved the same list since this one opened, Save refuses ("Close and reopen"); no merge. A card left as it was is saved exactly as read, so rules the form cannot show (title rules, title filters) stay.
