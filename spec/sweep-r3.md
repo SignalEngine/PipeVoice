@@ -9,3 +9,14 @@ Round 3 (2026-12-20). Classes found by the reviewers, fixed at the shared cause:
 5. **Two clips ending together.** `_trial_notices` runs one at a time; a second clip waits, then reads what the first one recorded.
 
 Not changed (decided): a part already being sent when Cloud is turned off cannot be recalled; after Remove a Voice or app set to Cloud may use an unfinished trial; a Settings window opened on a locked file keeps the disk value for any field the user leaves at its default.
+
+# Round 8 (2026-12-21)
+
+## Merging ordered routing entries by a key that can identify multiple entries (P1)
+- `config.merge_list` keys each item by (name, how many earlier items had that name). The only callers are the Voices editor (name) and the app profiles editor (exe). Test 33: a 2nd item changed elsewhere stays changed; a 1st changed here wins; one removed elsewhere stays removed.
+
+## Checking audio upload permission separately from starting the upload (P1, left as a known limit)
+- The checks are the last statements before `urlopen` (round 7). A change saved after they pass and before the bytes leave can still see that one part sent. Closing it fully needs the settings lock held for the whole upload (seconds on a slow line), which would make every Settings save during a dictation fail after 2 s. That trade is worse for the user. Documented in vault/Features/cloud.md. Nothing in the repo sends audio by another path: `rg "urlopen|requests\." wisprlite/engines/cloud_engine.py wisprlite/cloud.py` shows the one sender and the JSON calls (no audio).
+
+## Holding a shared lock across slow initialization for independent engines (P2)
+- One lock per engine name (`App._engine_locks`); test 34: a Groq lookup returns while Local is still loading.
