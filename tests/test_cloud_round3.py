@@ -560,3 +560,39 @@ def test_32_a_route_turned_off_while_the_request_is_built_uploads_nothing(server
     with pytest.raises(RuntimeError, match="Cloud is off"):
         CloudEngine().start_session().finish(AUDIO)
     assert server.requests == []
+
+
+# --- round 8 ---------------------------------------------------------------
+
+def test_33_merge_keeps_repeated_names_apart():
+    a, b = {"name": "P", "engine": "local"}, {"name": "P", "engine": "local"}
+    changed = {"name": "P", "engine": "cloud"}
+    key = lambda v: v.get("name")
+    # another window changed only the 2nd "P"; this one changed nothing
+    assert config.merge_list([a, b], [a, b], [a, b], [a, changed], key) == [a, changed]
+    # this window changed the 1st; another removed the 2nd
+    assert config.merge_list([changed, b], [a, b], [a, b], [a], key) == [changed]
+
+
+def test_34_a_slow_engine_build_does_not_hold_up_another_engine():
+    import threading
+    import time
+
+    from test_cloud import bare_app
+
+    app, started = bare_app("local"), threading.Event()
+
+    def build(name):
+        if name == "local":
+            started.set()
+            time.sleep(1.0)
+        return name
+
+    app._build_engine = build
+    t = threading.Thread(target=app._get_engine, args=("local",))
+    t.start()
+    started.wait()
+    t0 = time.monotonic()
+    assert app._get_engine("groq") == "groq"
+    assert time.monotonic() - t0 < 0.5
+    t.join()

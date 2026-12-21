@@ -63,3 +63,14 @@ Not changed, and why:
 
 ## Test harness
 - One full run aborted inside Tk garbage collection while About's update thread from an earlier test was still alive (test_prep_popup). Not product code; the next full run finished: 9 failed (same as base), 1214 passed.
+
+# Round 8 (2026-12-21)
+
+## Merging ordered routing entries by a key that can identify multiple entries (P1)
+- `config.merge_list` keys each item by (name, how many earlier items had that name). The only callers are the Voices editor (name) and the app profiles editor (exe). Test 33: a 2nd item changed elsewhere stays changed; a 1st changed here wins; one removed elsewhere stays removed.
+
+## Checking audio upload permission separately from starting the upload (P1, left as a known limit)
+- The checks are the last statements before `urlopen` (round 7). A change saved after they pass and before the bytes leave can still see that one part sent. Closing it fully needs the settings lock held for the whole upload (seconds on a slow line), which would make every Settings save during a dictation fail after 2 s. That trade is worse for the user. Documented in vault/Features/cloud.md. Nothing in the repo sends audio by another path: `rg "urlopen|requests\." wisprlite/engines/cloud_engine.py wisprlite/cloud.py` shows the one sender and the JSON calls (no audio).
+
+## Holding a shared lock across slow initialization for independent engines (P2)
+- One lock per engine name (`App._engine_locks`); test 34: a Groq lookup returns while Local is still loading.

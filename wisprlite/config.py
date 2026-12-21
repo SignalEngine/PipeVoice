@@ -477,16 +477,24 @@ def merge_list(mine, shown, opened, disk, key) -> list:
     if disk == opened:
         return mine
     disk = [i for i in disk or [] if isinstance(i, dict)]
-    was, now = {key(i): i for i in shown}, {key(i): i for i in disk}
-    out = []
-    for item in mine:
-        k = key(item)
+
+    def keyed(items):   # the 2nd item named "X" is ("X", 1): names may repeat
+        seen, out = {}, []
+        for i in items:
+            k = key(i)
+            seen[k] = seen.get(k, -1) + 1
+            out.append(((k, seen[k]), i))
+        return out
+
+    was, now = dict(keyed(shown)), dict(keyed(disk))
+    out, mine_keys = [], set()
+    for k, item in keyed(mine):
+        mine_keys.add(k)
         if was.get(k) != item:
             out.append(item)
         elif k in now:
             out.append(now[k])
-    mine_keys = {key(i) for i in mine}
-    return out + [i for i in disk if key(i) not in was and key(i) not in mine_keys]
+    return out + [i for k, i in keyed(disk) if k not in was and k not in mine_keys]
 
 
 def save_api_key(env_name: str, value: str) -> None:

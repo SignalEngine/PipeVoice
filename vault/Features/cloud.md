@@ -15,3 +15,5 @@ No card, no sign-up. Build spec: `spec/BUILD-app-trial.md`.
 
 ## Not verified
 No Windows run. The Settings window stealing focus on screen 8 is untested on a real desktop.
+
+**Known limit (2026-12-21):** turning Cloud off (main engine, a Voice or an app profile) stops every part that has not started uploading. A part whose upload starts in the same instant as the save can still be sent. Closing that fully would lock Settings for the whole upload.

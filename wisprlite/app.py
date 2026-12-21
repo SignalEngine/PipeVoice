@@ -257,7 +257,8 @@ class App:
                                device=self.cfg.local_device, compute_type=self.cfg.local_compute_type)
         raise RuntimeError(f"Unknown engine: {name}")
 
-    _engine_lock = threading.Lock()
+    _engine_guard = threading.Lock()
+    _engine_locks: dict = {}
 
     def _get_engine(self, name: str | None = None):
         name = name or self.cfg.engine
@@ -271,7 +272,9 @@ class App:
                 name = "local"
         eng = self._engines.get(name)
         if eng is None:
-            with App._engine_lock:   # a warm-up and a clip must not load two Whisper models
+            with App._engine_guard:
+                lock = App._engine_locks.setdefault(name, threading.Lock())
+            with lock:   # a warm-up and a clip must not load two Whisper models; other engines never wait
                 eng = self._engines.get(name)
                 if eng is None:
                     engines = self._engines   # a settings change swaps the dict meanwhile
