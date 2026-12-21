@@ -234,12 +234,26 @@ def main() -> None:
             return None
         return ({"name": exe, "match": {"exe": exe}, "voice": card["voice"].get()})
 
+    def apply(item, card, touched):
+        if "voice" in touched:
+            item["voice"] = card["voice"].get()
+        if "exe" in touched:   # other match keys (title filters) stay
+            exe = card["exe"].get().split("—")[0].strip().lower()
+            match = {k: v for k, v in (item.get("match") or {}).items() if k != "exe"}
+            if exe:
+                match["exe"] = exe
+                item["name"] = exe
+            if not match:
+                return None   # the user cleared the only thing it matched on
+            item["match"] = match
+        return item
+
     for card in cards:
         config.watch_card(card)
 
     def save():
         # Only this list, and only if no other window saved it since this one opened.
-        result = config.save_editor_list("profiles", cfg.profiles, config.editor_list(cards, row))
+        result = config.save_editor_list("profiles", cfg.profiles, config.editor_list(cards, row, apply))
         if result in ("failed", "changed"):   # keep the window open: closing would lose the edits
             save_error.config(text="Not saved: App profiles were changed in another window. Close and reopen."
                               if result == "changed" else "Could not save. Try again.")

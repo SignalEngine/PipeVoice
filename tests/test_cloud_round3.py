@@ -653,3 +653,57 @@ def test_36_picking_the_shown_app_again_is_an_edit(monkeypatch):
 
     _drive_editor(monkeypatch, "profiles", script)
     assert config.Config.load().profiles == [{"name": "a.exe", "match": {"exe": "a.exe"}, "voice": "L"}]
+
+
+# --- round 11 --------------------------------------------------------------
+
+def _voices():
+    return [{"name": "C", "engine": "cloud"}, {"name": "L", "engine": "local"}]
+
+
+def test_37_a_title_only_rule_keeps_a_new_voice(monkeypatch):
+    rule = {"name": "t", "match": {"title_contains": "Private"}, "voice": "C"}
+    config.Config(voices=_voices(), profiles=[rule]).save()
+
+    def script(widgets):
+        next(w for w in widgets if w.winfo_class() == "TCombobox" and w.get() == "C").set("L")
+
+    _drive_editor(monkeypatch, "profiles", script)
+    assert config.Config.load().profiles == [dict(rule, voice="L")]
+
+
+def test_38_touching_one_field_keeps_the_others_as_read(monkeypatch):
+    first = {"name": "a", "match": {"exe": "a.exe", "title_contains": "Public"}, "voice": "C"}
+    config.Config(voices=_voices(), profiles=[first]).save()
+
+    def script(widgets):
+        box = next(w for w in widgets if w.winfo_class() == "TCombobox" and w.get() == "C")
+        box.set("C")   # the same Voice picked again
+
+    _drive_editor(monkeypatch, "profiles", script)
+    assert config.Config.load().profiles == [first]
+
+
+def test_39_an_instruction_edit_leaves_the_name_alone(monkeypatch):
+    config.Config(voices=[{"name": "L ", "engine": "local", "cleanup_instruction": "x "}]).save()
+
+    def script(widgets):
+        box = next(w for w in widgets if w.winfo_class() == "TEntry" and w.get() == "x ")
+        box.delete(0, "end")
+        box.insert(0, "x")
+
+    _drive_editor(monkeypatch, "voices_editor", script)
+    assert config.Config.load().voices == [{"name": "L ", "engine": "local", "cleanup_instruction": "x"}]
+
+
+def test_40_a_blank_named_voice_keeps_an_engine_change(monkeypatch):
+    config.Config(voices=[{"name": " ", "engine": "cloud"}]).save()
+    from wisprlite import voices_editor
+
+    def script(widgets):
+        box = next(w for w in widgets if w.winfo_class() == "TCombobox"
+                   and w.get() == dict(voices_editor.ENGINES)["cloud"])
+        box.set(dict(voices_editor.ENGINES)["local"])
+
+    _drive_editor(monkeypatch, "voices_editor", script)
+    assert config.Config.load().voices == [{"name": " ", "engine": "local"}]

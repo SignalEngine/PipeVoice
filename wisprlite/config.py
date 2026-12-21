@@ -470,15 +470,17 @@ class Config:
             return False
 
 
-def editor_list(cards, row) -> list:
-    """What a list editor saves: a card nobody wrote to keeps its item exactly as read
-    (fields the form cannot show stay); an edited or new card saves its form row."""
+def editor_list(cards, row, apply) -> list:
+    """What a list editor saves. A new card saves its form row (None: skipped). A card read
+    from disk keeps its item exactly as read, with only the fields written in this window
+    changed by `apply(item, card, touched)` (None: the user emptied it, so it goes)."""
     out = []
     for card in cards:
-        if card.get("orig") is not None and not card.get("touched"):
-            out.append(card["orig"])
-        elif (r := row(card)):
-            out.append(r)
+        orig = card.get("orig")
+        item = row(card) if orig is None else (
+            apply(dict(orig), card, card["touched"]) if card.get("touched") else orig)
+        if item:
+            out.append(item)
     return out
 
 
@@ -486,9 +488,9 @@ def watch_card(card) -> None:
     """Mark a card touched on any write to one of its fields, even one that keeps the same
     text after trimming: equal after normalising is not proof nobody edited it."""
     import tkinter as tk
-    for v in list(card.values()):
+    for k, v in list(card.items()):
         if isinstance(v, tk.Variable):
-            v.trace_add("write", lambda *_a, c=card: c.__setitem__("touched", True))
+            v.trace_add("write", lambda *_a, c=card, k=k: c.setdefault("touched", set()).add(k))
 
 
 def save_editor_list(field: str, opened: list, out: list) -> str:
