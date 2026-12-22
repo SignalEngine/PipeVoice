@@ -2572,6 +2572,15 @@ def _setup_logging() -> None:
         pass
 
 
+def _welcome_due() -> bool:
+    try:
+        from . import welcome
+        return welcome.due(config.Config.load())
+    except Exception:
+        log.exception("welcome check failed")
+        return False
+
+
 def main() -> None:
     global _WELCOMED
     _setup_logging()
@@ -2589,7 +2598,7 @@ def main() -> None:
             from . import autostart, settings, welcome
             autostart.enable()
             first = config.Config.load()
-            first.welcome_v2_seen = True  # a new install never gets the update welcome
+            first.welcome_v2_seen = first.cloud_trial_seen = True  # a new install never gets the update welcome
             first.save()  # also writes config.json so we don't re-prompt
             # show_welcome() returns True unless the user explicitly pressed
             # "I'll set up later". Closing the window is not a choice to skip —
@@ -2599,12 +2608,12 @@ def main() -> None:
                 settings.main(first_run=True)
         except Exception:
             log.exception("first-run setup failed")
-    elif not config.Config.load().welcome_v2_seen:
-        # Updated from before this welcome screen: show it once.
+    elif _welcome_due():
+        # Updated from before this welcome screen, or before its free trial: show it once.
         try:
             from . import settings, welcome
             seen = config.Config.load()
-            seen.welcome_v2_seen = True
+            seen.welcome_v2_seen = seen.cloud_trial_seen = True
             seen.save()  # before the window, so a crash cannot loop it
             go = welcome.show_welcome(existing=True)
             _WELCOMED = True  # only once they have seen it
