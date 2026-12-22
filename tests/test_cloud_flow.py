@@ -1036,6 +1036,41 @@ def test_no_trial_window_for_someone_with_cloud_or_a_trial(monkeypatch, have):
         trial = cloud.start_trial()
         cloud.update_trial(trial["id"], ended=have == "ended trial")
     assert run_main(monkeypatch) == ["run"]
+    cloud.clear()   # licence removed weeks later: that is not an update
+    cloud._trial_path().unlink(missing_ok=True)
+    assert run_main(monkeypatch) == ["run"]
+
+
+@pytest.mark.parametrize("locked", ["config", "licence", "trial"])
+def test_a_locked_file_only_delays_the_trial_window(monkeypatch, locked):
+    config.Config(welcome_v2_seen=True).save()
+    cloud.save({})
+    cloud._trial_path().write_text("{}", encoding="utf-8")
+    path = {"config": config.CONFIG_PATH, "licence": cloud._path(), "trial": cloud._trial_path()}[locked]
+    real = type(path).read_text
+
+    def read(self, *a, **k):
+        if self == path:
+            raise PermissionError("locked")
+        return real(self, *a, **k)
+
+    with monkeypatch.context() as m:
+        m.setattr(type(path), "read_text", read)
+        assert welcome.due(config.Config.load()) is False
+    assert welcome.due(config.Config.load()) is True
+
+
+def test_a_choice_saves_that_the_trial_was_seen(monkeypatch):
+    config.Config(engine="local", welcome_v2_seen=True).save()
+
+    def script(ui):
+        cfg = config.Config.load()
+        cfg.cloud_trial_seen = False   # as if the save at open had failed
+        cfg.save("cloud_trial_seen")
+        ui.click("Keep Free mode")
+        assert config.Config.load().cloud_trial_seen is True
+
+    drive(monkeypatch, script, existing=True)
 
 
 def test_a_new_install_never_gets_the_trial_window(monkeypatch):
