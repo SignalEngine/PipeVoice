@@ -255,6 +255,7 @@ class Config:
     launches: int = 0                 # count of app starts (for the one-time star nudge)
     star_prompt_shown: bool = False   # one-time "star us on GitHub" nudge already shown
     welcome_v2_seen: bool = False     # saw the Cloud-era welcome screen; updaters see it once
+    cloud_trial_seen: bool = False    # saw that screen with the free trial on it; see welcome.due
     profiles: list = field(default_factory=list)  # per-app behaviour overrides
     # Agent MCP server (listen + transcribe). Off by default; opt-in via the tray.
     mcp_enabled: bool = False

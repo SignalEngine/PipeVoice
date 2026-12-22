@@ -284,7 +284,7 @@ def test_cards_view(monkeypatch):
 def test_updater_header_and_buttons(monkeypatch):
     def script(ui):
         texts = ui.texts()
-        for want in ("NEW IN PIPEVOICE", "Choose how PipeVoice hears you",
+        for want in ("NEW IN PIPEVOICE", "Try PipeVoice Cloud free for 30 minutes",
                      "PipeVoice is updated. Your setup has not changed. "
                      "Close this window to start dictating.",
                      "Keep my current setup", "Use free mode"):
@@ -301,7 +301,7 @@ def test_x_on_the_cards(monkeypatch, existing, opens_settings):
 def test_a_local_updater_keeps_free_mode_and_only_the_engine_can_change(monkeypatch):
     from dataclasses import asdict
 
-    config.Config(engine="local", hotkey="f9", mode="toggle", welcome_v2_seen=True).save()
+    config.Config(engine="local", hotkey="f9", mode="toggle", welcome_v2_seen=True, cloud_trial_seen=True).save()
     before = asdict(config.Config.load())
 
     def script(ui):
@@ -400,7 +400,7 @@ def test_an_existing_key_opens_the_box_without_checkout_or_a_trial(monkeypatch, 
         assert HAVE_KEY in ui.texts() and ui.entries() == []
         ui.click(HAVE_KEY)
         assert len(ui.entries()) == 1 and HAVE_KEY not in ui.texts()
-        assert "Choose how PipeVoice hears you" not in ui.texts()
+        assert welcome.TRIAL_TITLE not in ui.texts() and welcome.NEW_TITLE not in ui.texts()
         assert ui.opened == []
         if way_out == "free":
             ui.click("Use free mode")
@@ -650,7 +650,7 @@ def test_main_controls_are_visible_on_a_720px_screen(monkeypatch):
 def test_the_wrong_key_view_fits_720px_and_the_header_stays_hidden(monkeypatch, existing):
     monkeypatch.setattr(cloud, "activate", lambda key: (False, "Key not found"))
     screen(monkeypatch, 720)
-    label, title = ((welcome.NEW_LABEL, welcome.NEW_TITLE) if existing else
+    label, title = ((welcome.NEW_LABEL, welcome.TRIAL_TITLE) if existing else
                     (welcome.INSTALL_LABEL, welcome.INSTALL_TITLE))
     sub = welcome.NEW_SUB if existing else welcome.INSTALL_SUB
     later = "Keep my current setup" if existing else "I'll set up later"
@@ -1018,6 +1018,90 @@ def test_an_updater_sees_the_welcome_once_with_the_flag_saved_first(monkeypatch)
     assert app._WELCOMED is True
     assert run_main(monkeypatch) == ["run"]
     assert app._WELCOMED is False
+
+
+def test_someone_who_saw_the_old_welcome_gets_the_trial_window_once(monkeypatch):
+    config.Config(welcome_v2_seen=True).save()   # updated through 2.53.x or 2.54.0
+    assert run_main(monkeypatch) == [("welcome", True, True), "run"]
+    assert config.Config.load().cloud_trial_seen is True
+    assert run_main(monkeypatch) == ["run"]
+
+
+def test_no_trial_window_when_seen_cannot_be_saved(monkeypatch):
+    config.Config(welcome_v2_seen=True).save()
+    with monkeypatch.context() as m:
+        m.setattr(config.Config, "save", lambda self, *a: False)
+        assert run_main(monkeypatch) == ["run"]
+    assert run_main(monkeypatch) == [("welcome", True, True), "run"]
+
+
+@pytest.mark.parametrize("have", ["licence", "trial", "ended trial"])
+def test_no_trial_window_for_someone_with_cloud_or_a_trial(monkeypatch, have):
+    config.Config(welcome_v2_seen=True).save()
+    if have == "licence":
+        cloud.save({"key": "k"})
+    else:
+        trial = cloud.start_trial()
+        cloud.update_trial(trial["id"], ended=have == "ended trial")
+    assert run_main(monkeypatch) == ["run"]
+    cloud.clear()   # licence removed weeks later: that is not an update
+    cloud._trial_path().unlink(missing_ok=True)
+    assert run_main(monkeypatch) == ["run"]
+
+
+@pytest.mark.parametrize("locked", ["config", "licence", "trial"])
+def test_a_locked_file_only_delays_the_trial_window(monkeypatch, locked):
+    config.Config(welcome_v2_seen=True).save()
+    cloud.save({})
+    cloud._trial_path().write_text("{}", encoding="utf-8")
+    path = {"config": config.CONFIG_PATH, "licence": cloud._path(), "trial": cloud._trial_path()}[locked]
+    real = type(path).read_text
+
+    def read(self, *a, **k):
+        if self == path:
+            raise PermissionError("locked")
+        return real(self, *a, **k)
+
+    with monkeypatch.context() as m:
+        m.setattr(type(path), "read_text", read)
+        assert welcome.due(config.Config.load()) is False
+    assert welcome.due(config.Config.load()) is True
+
+
+def test_a_choice_saves_that_the_trial_was_seen(monkeypatch):
+    config.Config(engine="local", welcome_v2_seen=True).save()
+
+    def script(ui):
+        cfg = config.Config.load()
+        cfg.cloud_trial_seen = False   # as if the save at open had failed
+        cfg.save("cloud_trial_seen")
+        ui.click("Keep Free mode")
+        assert config.Config.load().cloud_trial_seen is True
+
+    drive(monkeypatch, script, existing=True)
+
+
+def test_a_new_install_never_gets_the_trial_window(monkeypatch):
+    run_main(monkeypatch)
+    assert run_main(monkeypatch) == ["run"]
+
+
+@pytest.mark.parametrize("existing, have, title", [
+    (True, None, "TRIAL_TITLE"), (True, "licence", "NEW_TITLE"), (True, "trial", "NEW_TITLE"),
+    (False, None, "INSTALL_TITLE")])
+def test_the_trial_headline_is_only_for_updaters_who_can_start_one(monkeypatch, existing, have, title):
+    config.Config(engine="local").save()
+    if have == "licence":
+        cloud.save({"key": "k"})
+    elif have == "trial":
+        cloud.start_trial()
+
+    def script(ui):
+        shown = [t for t in ("TRIAL_TITLE", "NEW_TITLE", "INSTALL_TITLE") if getattr(welcome, t) in ui.texts()]
+        assert shown == [title]
+        assert ("Try Cloud free" in ui.texts()) is (have is None)
+
+    drive(monkeypatch, script, existing=existing)
 
 
 def test_an_updater_who_picks_advanced_gets_plain_settings(monkeypatch):

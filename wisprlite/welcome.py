@@ -54,6 +54,7 @@ NEW_SUB = ("PipeVoice is updated. Your setup has not changed. "
 INSTALL_LABEL = "WELCOME TO PIPEVOICE"
 INSTALL_TITLE = "Talk faster than you type."
 INSTALL_SUB = "You can change this any time in Settings."
+TRIAL_TITLE = "Try PipeVoice Cloud free for 30 minutes"
 KEEP_SETUP = "Keep my current setup"
 TRIAL_WARNING = "Free mode does not cancel your Cloud trial. Cancel it here before day 7 ↗"
 TRIAL_WARNING_ON_TRIAL = ("The free trial does not cancel your paid Cloud trial. "
@@ -68,6 +69,30 @@ UNFINISHED_TOAST = ("To finish Cloud: right-click PipeVoice → Get PipeVoice Cl
 # True after show_welcome() when Keep/X/Advanced closed a window with a trial started
 # and no licence yet: App.run then shows UNFINISHED_TOAST.
 unfinished_signup = False
+
+
+def due(cfg) -> bool:
+    """Show the window to someone who updated? Once for the Cloud-era window, and once
+    more for the free trial, unless they already have Cloud or a trial (saved, so
+    removing the licence later does not bring the window up)."""
+    if cfg._read_failed:  # defaults, not what they chose: ask at the next launch
+        return False
+    if not cfg.welcome_v2_seen:
+        return True
+    if cfg.cloud_trial_seen:
+        return False
+    licence, locked = cloud._read_licence()
+    try:
+        trial, _exists = cloud._read_trial_file()
+    except OSError:
+        locked = True
+    if locked:  # not known: ask at the next launch
+        return False
+    if licence.get("key") or trial:
+        cfg.cloud_trial_seen = True
+        cfg.save()
+        return False
+    return True
 
 
 def _pretty(combo: str) -> str:
@@ -174,7 +199,7 @@ def show_welcome(existing: bool = False) -> bool:
     cfg = config.Config.load()
     was_local = cfg.engine == "local"  # before any choice changes it
     # Whoever sees this window is never shown it again as an updater.
-    cfg.welcome_v2_seen = True
+    cfg.welcome_v2_seen = cfg.cloud_trial_seen = True
     try:
         cfg.save()
     except Exception:
@@ -272,6 +297,8 @@ def show_welcome(existing: bool = False) -> bool:
     header = region(0, sticky="new", pady=(px(TOP), 0))
     label, title, sub = ((NEW_LABEL, NEW_TITLE, NEW_SUB) if existing else
                          (INSTALL_LABEL, INSTALL_TITLE, INSTALL_SUB))
+    if existing and not cloud.has_licence() and not cloud.load_trial():
+        title = TRIAL_TITLE
     text(header, label, fg=ACCENT, role="caption").config(font=small_bold)
     text(header, title, fg=FG, role="title", pady=px((4, 0)))
     text(header, sub, pady=px((4, 0)))
@@ -339,7 +366,7 @@ def show_welcome(existing: bool = False) -> bool:
     def choose(choice, trial=False):
         nonlocal on_trial, cfg
         cfg = config.Config.load()  # another window may have saved since this one opened
-        cfg.welcome_v2_seen = True
+        cfg.welcome_v2_seen = cfg.cloud_trial_seen = True
         if cfg._read_failed or not apply_choice(cfg, choice).save("engine"):  # READY says where the audio goes: only when it is true
             save_error.pack(side="left", padx=px((12, 0)))
             fit()
