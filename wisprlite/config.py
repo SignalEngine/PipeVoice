@@ -7,11 +7,14 @@ and are never written to disk.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import logging
 import os
 import sys
+import threading
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -32,6 +35,62 @@ def config_dir() -> Path:
 
 
 CONFIG_PATH = config_dir() / "config.json"
+
+
+_lock_held = threading.local()
+
+
+@contextlib.contextmanager
+def file_lock():
+    """Cross-process lock for read-modify-write of the files in the config dir.
+
+    Never deleted. Tries for 2 s, then OSError. A thread that holds it may take it
+    again, so a caller can keep it from load() through save()."""
+    if getattr(_lock_held, "on", False):
+        yield
+        return
+    with _file_lock():
+        _lock_held.on = True
+        try:
+            yield
+        finally:
+            _lock_held.on = False
+
+
+@contextlib.contextmanager
+def _file_lock():
+    fh = open(config_dir() / "pipevoice.lock", "a+b")
+    try:
+        deadline = time.monotonic() + 2.0
+        while True:
+            try:
+                if sys.platform == "win32":
+                    import msvcrt
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise OSError("config lock is busy")
+                time.sleep(0.02)
+        try:
+            yield
+        finally:
+            try:
+                if sys.platform == "win32":
+                    import msvcrt
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+    finally:
+        fh.close()
 
 
 def _load_env() -> None:
@@ -238,12 +297,32 @@ class Config:
     def meetings_keep(self, value: int) -> None:
         self.meeting_retention_sessions = int(value)
 
+    _read_failed = False   # no annotation: a plain attribute, not a dataclass field
+    _base = None           # the settings as last read or written; save() writes only what differs
+
     @classmethod
     def load(cls) -> "Config":
         cfg = cls()
+        text = None
         if CONFIG_PATH.exists():
+            for attempt in range(3):   # a locked file is not an empty one
+                try:
+                    text = CONFIG_PATH.read_text(encoding="utf-8")
+                    break
+                except UnicodeDecodeError:
+                    text = ""   # damaged content, not a locked file
+                    break
+                except OSError:
+                    if attempt < 2:
+                        time.sleep(0.05)
+            else:
+                cfg._read_failed = True   # defaults to look at; save() keeps the disk values
+                cfg._base = asdict(cfg)
+                logging.getLogger("wisprlite").warning("config.json could not be read")
+                return cfg
+        if text is not None:
             try:
-                data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+                data = json.loads(text)
                 for k, v in data.items():
                     if hasattr(cfg, k):
                         current = getattr(cfg, k)
@@ -255,6 +334,7 @@ class Config:
                         except (TypeError, ValueError):
                             continue
                         setattr(cfg, k, v)
+                cfg._base = asdict(cfg)   # before the migrations, so they count as changes
             except Exception:
                 pass
             # An existing install has never seen the starter vocabulary, and the
@@ -278,7 +358,13 @@ class Config:
             cfg.apply_starter_vocab()
             cfg.paste_default_migrated = True   # born on paste; nothing to migrate
             cfg.meeting_hotkey_migrated = True
-            cfg.save()   # marker included, so it never runs twice
+            cfg._base = asdict(cfg)   # nothing here is a user's change: a file made meanwhile wins
+            if cfg.save():   # marker included, so it never runs twice
+                try:
+                    if json.loads(CONFIG_PATH.read_text(encoding="utf-8")) != asdict(cfg):
+                        return cls.load()
+                except (OSError, ValueError):
+                    pass
         return cfg
 
     def migrate_paste_default(self) -> bool:
@@ -341,13 +427,90 @@ class Config:
                 "starter vocabulary could not be applied", exc_info=True)
             return False
 
-    def save(self) -> None:
+    def save(self, *always: str) -> bool:
+        """True when the file was written; False when it failed.
+
+        Writes only the fields that differ from what was read (or are named in
+        `always`); the rest keep the value on disk, so an old copy of the settings
+        cannot undo what another window saved."""
         try:
-            tmp = CONFIG_PATH.with_suffix(".tmp")
-            tmp.write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
-            os.replace(tmp, CONFIG_PATH)
+            with file_lock():
+                disk = None
+                if CONFIG_PATH.exists():
+                    text = None
+                    for attempt in range(3):
+                        try:
+                            text = CONFIG_PATH.read_text(encoding="utf-8")
+                            break
+                        except UnicodeDecodeError:
+                            break   # damaged: rewritten whole
+                        except OSError:
+                            if attempt == 2:
+                                logging.getLogger("wisprlite").warning("config not saved: the file could not be read")
+                                return False
+                            time.sleep(0.05)
+                    try:
+                        disk = json.loads(text) if text is not None else None
+                    except ValueError:
+                        disk = None
+                    if not isinstance(disk, dict):
+                        disk = None
+                mine = asdict(self)
+                if self._base is None or disk is None:
+                    out = mine
+                else:
+                    out = {k: (v if k in always or k not in disk or v != self._base.get(k) else disk[k])
+                           for k, v in mine.items()}
+                tmp = CONFIG_PATH.with_suffix(".tmp")
+                tmp.write_text(json.dumps(out, indent=2), encoding="utf-8")
+                os.replace(tmp, CONFIG_PATH)
+                self._base = mine
+                return True
         except Exception:
-            pass
+            return False
+
+
+def editor_list(cards, row, apply) -> list:
+    """What a list editor saves. A new card saves its form row (None: skipped). A card read
+    from disk keeps its item exactly as read, with only the fields written in this window
+    changed by `apply(item, card, touched)` (None: the user emptied it, so it goes)."""
+    out = []
+    for card in cards:
+        orig = card.get("orig")
+        item = row(card) if orig is None else (
+            apply(dict(orig), card, card["touched"]) if card.get("touched") else orig)
+        if item:
+            out.append(item)
+    return out
+
+
+def watch_card(card) -> None:
+    """Mark a card touched on any write to one of its fields, even one that keeps the same
+    text after trimming: equal after normalising is not proof nobody edited it."""
+    import tkinter as tk
+    for k, v in list(card.items()):
+        if isinstance(v, tk.Variable):
+            v.trace_add("write", lambda *_a, c=card, k=k: c.setdefault("touched", set()).add(k))
+
+
+def save_editor_list(field: str, opened: list, out: list) -> str:
+    """Save one list from an editor window: "same" (nothing to save), "saved", "changed"
+    (another window saved this list since this one opened: nothing written; merging
+    first-match lists could route a clip somewhere nobody chose) or "failed"."""
+    opened = [i for i in opened or [] if isinstance(i, dict)]
+    if out == opened:
+        return "same"
+    try:
+        with file_lock():
+            fresh = Config.load()
+            if fresh._read_failed:
+                return "failed"
+            if [i for i in getattr(fresh, field) or [] if isinstance(i, dict)] != opened:
+                return "changed"
+            setattr(fresh, field, out)
+            return "saved" if fresh.save(field) else "failed"
+    except OSError:
+        return "failed"
 
 
 def save_api_key(env_name: str, value: str) -> None:

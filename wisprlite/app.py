@@ -226,12 +226,8 @@ class App:
                 raise RuntimeError("GROQ_API_KEY is not set")
             return GroqEngine(model=self.cfg.groq_model, language=lang, prompt=vocab)
         if name == "cloud":
-            from . import cloud
             from .engines.cloud_engine import CloudEngine
 
-            if not cloud.has_licence():
-                log.warning("Cloud engine selected but there is no licence; using local")
-                return self._get_engine("local")
             return CloudEngine(language=lang, prompt=vocab)
         if name == "openai":  # legacy: dropped from the UI, kept for existing configs
             from .engines.openai_engine import OpenAIEngine
@@ -261,6 +257,9 @@ class App:
                                device=self.cfg.local_device, compute_type=self.cfg.local_compute_type)
         raise RuntimeError(f"Unknown engine: {name}")
 
+    _engine_guard = threading.Lock()
+    _engine_locks: dict = {}
+
     def _get_engine(self, name: str | None = None):
         name = name or self.cfg.engine
         if name == "cloud":
@@ -268,19 +267,33 @@ class App:
 
             # Checked on every use, before the cache: Activate and Remove happen in
             # another process and need not change any setting that clears it.
-            if not cloud.has_licence():
+            if not cloud.has_access():
                 log.warning("Cloud engine selected but there is no licence; using local")
                 name = "local"
         eng = self._engines.get(name)
         if eng is None:
-            eng = self._build_engine(name)
-            self._engines[name] = eng
+            with App._engine_guard:
+                lock = App._engine_locks.setdefault(name, threading.Lock())
+            with lock:   # a warm-up and a clip must not load two Whisper models; other engines never wait
+                eng = self._engines.get(name)
+                if eng is None:
+                    engines = self._engines   # a settings change swaps the dict meanwhile
+                    eng = engines[name] = self._build_engine(name)
         return eng
 
     def _eff(self, key):
         """Effective value for this utterance: a per-app profile override, else the setting."""
         value = self._active.get(key, getattr(self.cfg, key))
         return "paste" if key == "output_mode" and value == "type" else value
+
+    @staticmethod
+    def _clip_route(voice, ctx):
+        """settings -> engine name for ONE clip, resolved from its own Voice or app, as _on_start does."""
+        def route(c):
+            from . import profiles, voices
+            active = voices.resolve(c, voice) if voice else profiles.resolve(c, dict(ctx))
+            return active.get("engine") or c.engine
+        return route
 
     def _prewarm(self) -> None:
         def work():
@@ -511,7 +524,7 @@ class App:
             return
         self._ra_choice_result = mode
         self.cfg.read_aloud_last_mode = mode
-        self.cfg.save()
+        self.cfg.save("read_aloud_last_mode")
         event.set()
 
     def _read_aloud_speak(self, text: str, mode: str = "read_all") -> None:
@@ -646,9 +659,12 @@ class App:
                 self._active = profiles.resolve(self.cfg, self._fg_ctx)
         except Exception:
             self._fg_ctx, self._active = {}, {}
+        self._clip_engine = self._active.get("engine") or self.cfg.engine
         try:
             engine = self._get_engine(self._active.get("engine"))
             self._session = engine.start_session(on_partial=self.overlay.set_text)
+            if hasattr(self._session, "route"):   # Cloud: decide from the clip's own Voice / profile
+                self._session.route = self._clip_route(voice, dict(self._fg_ctx))
         except Exception as exc:
             self._session = None
             log.exception("could not start session (engine=%s)", self._active.get("engine") or self.cfg.engine)
@@ -784,7 +800,9 @@ class App:
             self._session = None
             self._active = {}
             self._fg_ctx = {}
+            clip_engine = self._clip_engine   # the next clip may change it once released
             self._release()
+            self._trial_notices(clip_engine)
 
     def _deliver(self, text: str, to_clipboard: bool, out: str, press_enter: bool) -> bool:
         """Save the words, then hand them over. In that order, deliberately.
@@ -835,58 +853,88 @@ class App:
                     self._fail(f"couldn't type that: {exc}")
                 return False
 
+    _local_warming = False  # a local warm-up is running
+    _clip_engine = None  # the engine the current (or last) clip started on
+    # The bar shows 43 characters and cuts the START of anything longer (Overlay._fit).
+    _TRIAL_REFUSALS = {"The free trial is not available right now": "Free trial unavailable. Using Free mode.",
+                       "The free trial is busy": "Free trial is busy. Using Free mode.",
+                       "Cloud is off": "Cloud off for this clip. Using Free mode."}
+
+    def _fallback_text(self, active_engine, err) -> str:
+        """What the bar says while local redoes the clip. Only Cloud gets new words."""
+        if active_engine != "cloud":
+            return "Cloud failed — using local…"
+        try:
+            from .engines.local_engine import model_on_disk
+            if not model_on_disk(self.cfg.local_model_size):
+                return "Downloading Free mode, a minute or two…"
+        except Exception:
+            log.debug("local model check failed", exc_info=True)
+        msg = self._TRIAL_REFUSALS.get(str(err))
+        shown = self.__dict__.setdefault("_refusals_shown", set())
+        if msg and msg not in shown:  # once per app run, for each
+            shown.add(msg)
+            return msg
+        return "Cloud failed. Using Free mode on this PC…"
+
     def _fallback(self, audio, err):
         """If a cloud engine failed (e.g. offline), try local Whisper once.
         None = it failed too and the error is already on the overlay."""
-        # Use the engine actually active this utterance (a profile may override it).
-        active_engine = self._active.get("engine") or self.cfg.engine
+        # The engine this clip STARTED on: Settings can change the config while it runs,
+        # and a Cloud clip must still get its local retry.
+        active_engine = self._clip_engine or self._active.get("engine") or self.cfg.engine
         if active_engine == "local":
             self._fail(str(err))
             return None
         try:
-            self.overlay.set_state("transcribing", "Cloud failed — using local…")
+            self.overlay.set_state("transcribing", self._fallback_text(active_engine, err))
             # Through the CACHE, not a fresh LocalEngine. Building one loads the
             # whole Whisper model, and this path built a new one for every failed
             # utterance — so a spell of cloud trouble meant paying a full model
             # load on every single thing you said. That is the "it got much
             # slower" people report when their key or quota goes bad.
             local = self._get_engine("local")
-            return local.start_session(on_partial=self.overlay.set_text).finish(audio)
+            # Local's own "Transcribing…" would wipe the reason we just gave for leaving Cloud.
+            partial = None if active_engine == "cloud" else self.overlay.set_text
+            return local.start_session(on_partial=partial).finish(audio)
         except Exception as exc:
             self._fail(f"{err} (local fallback: {exc})")
             return None
 
     # ---- tray actions -----------------------------------------------------
-    def set_engine(self, name: str) -> None:
-        self.cfg.engine = name
-        self.cfg.save()
+    def _save_choice(self, field: str, value) -> bool:
+        """Set and save one tray choice. When it cannot be saved it goes back and says so."""
+        old = getattr(self.cfg, field)
+        setattr(self.cfg, field, value)
+        saved = self.cfg.save(field)
+        if not saved:
+            setattr(self.cfg, field, old)
         self.tray.update()
-        self._prewarm()
+        if not saved:
+            self._fail("Could not save your choice. Try again.")
+        return saved
+
+    def set_engine(self, name: str) -> None:
+        if self._save_choice("engine", name):
+            self._prewarm()
 
     def set_mode(self, mode: str) -> None:
-        self.cfg.mode = mode
-        self.cfg.save()
-        self.tray.update()
+        self._save_choice("mode", mode)
 
     def set_output(self, mode: str) -> None:
-        self.cfg.output_mode = "paste" if mode == "type" else mode
-        self.cfg.save()
-        self.tray.update()
+        self._save_choice("output_mode", "paste" if mode == "type" else mode)
 
     def toggle_overlay(self) -> None:
-        self.cfg.overlay = not self.cfg.overlay
-        self.cfg.save()
+        if not self._save_choice("overlay", not self.cfg.overlay):
+            return
         if self.cfg.overlay:
             self.overlay.enabled = True
             self.overlay.start()  # no-op if already running
         else:
             self.overlay.hide()
-        self.tray.update()
 
     def toggle_sounds(self) -> None:
-        self.cfg.sounds = not self.cfg.sounds
-        self.cfg.save()
-        self.tray.update()
+        self._save_choice("sounds", not self.cfg.sounds)
 
     def toggle_pause(self) -> None:
         self.paused = not self.paused
@@ -1953,6 +2001,7 @@ class App:
         if self._meeting_active or not self._busy.acquire(blocking=False):
             return {"status": "busy", "text": ""}
         try:
+            self._clip_engine = self.cfg.engine
             try:
                 engine = self._get_engine()
                 self._session = engine.start_session(on_partial=self.overlay.set_text)
@@ -1983,7 +2032,9 @@ class App:
             return {"status": "ok", "text": text}
         finally:
             self._session = None
+            clip_engine = self._clip_engine
             self._release()
+            self._trial_notices(clip_engine)
 
     def _mcp_add_command(self) -> str:
         if getattr(sys, "frozen", False):
@@ -2012,8 +2063,8 @@ class App:
             self._bridge = None
 
     def toggle_mcp(self) -> None:
-        self.cfg.mcp_enabled = not self.cfg.mcp_enabled
-        self.cfg.save()
+        if not self._save_choice("mcp_enabled", not self.cfg.mcp_enabled):
+            return
         if self.cfg.mcp_enabled:
             self.start_mcp_bridge()
             self._notify("Agent MCP on. Register once:\n" + self._mcp_add_command())
@@ -2021,7 +2072,8 @@ class App:
             self.stop_mcp_bridge()
         self.tray.update()
 
-    def open_settings(self, tab: str = "", select: str = "", auto: str = "") -> None:
+    def open_settings(self, tab: str = "", select: str = "", auto: str = "") -> bool:
+        """True when the settings process started."""
         import os
         import subprocess
 
@@ -2043,8 +2095,10 @@ class App:
                 parent = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
                 subprocess.Popen([_pythonw(), "-m", "wisprlite", "--settings"],
                                  cwd=parent, env=env)
+            return True
         except Exception as exc:
             self._fail(f"settings: {exc}")
+            return False
 
     def open_history(self) -> None:
         import os
@@ -2134,14 +2188,80 @@ class App:
             self._fail(f"autostart: {exc}")
         self.tray.update()
 
-    def _notify(self, msg: str) -> None:
+    _trial_notice_lock = threading.Lock()
+
+    def _trial_notices(self, clip_engine) -> None:
+        """After a clip: leave Cloud when the free minutes are gone, tell the user once,
+        and warm the local model before that happens. Never raises.
+
+        One at a time: a second clip waits, then reads what the first one recorded."""
+        with App._trial_notice_lock:
+            self._trial_notices_locked(clip_engine)
+
+    def _trial_notices_locked(self, clip_engine) -> None:
+        try:
+            from . import cloud
+            trial = cloud.load_trial()
+            if cloud.has_licence() or not trial:
+                return
+            # Also kept in memory: an unwritable trial.json must not repeat a message per clip.
+            told = self.__dict__.setdefault("_trial_told", set())
+            if trial["ended"]:
+                switched = False
+                if self.cfg.engine == "cloud":
+                    with config.file_lock():   # an engine picked meanwhile waits, then wins
+                        fresh = config.Config.load()
+                        # Settings may have just saved another engine, or a paid key.
+                        if fresh.engine == "cloud" and not cloud.has_licence():
+                            fresh.engine = "local"
+                            switched = fresh.save("engine")   # else the next clip tries again
+                    if switched:
+                        self.cfg.engine = "local"
+                        self.tray.update()
+                        self._prewarm()
+                # Said once, and again when the user picked Cloud after the end.
+                if switched or (not trial["end_notified"] and "end" not in told):
+                    now = "You're now on Free mode, on this PC. " if self.cfg.engine == "local" else ""
+                    if self._notify(f"Your free Cloud minutes are used. {now}"
+                                    "Cloud is £3 a month: right-click PipeVoice by the clock → Get PipeVoice Cloud…"):
+                        told.add("end")   # an undelivered notice is tried again after the next clip
+                        cloud.update_trial(trial["id"], end_notified=True)
+                return  # an ended trial never gets the 5-minute message
+            left_s = trial["cap"] - trial["used"]
+            if clip_engine != "cloud":
+                return  # nothing to prepare for someone who left Cloud
+            if left_s <= 300 and not trial["warned"] and "warned" not in told:
+                n = cloud.trial_minutes(trial)[1]
+                if self._notify(f"{n} free Cloud minute{'' if n == 1 else 's'} left. "
+                                "To keep Cloud, right-click PipeVoice by the clock → Get PipeVoice Cloud…"):
+                    told.add("warned")
+                    cloud.update_trial(trial["id"], warned=True)
+            if (trial["used"] >= trial["cap"] - 600 and "local" not in self._engines
+                    and not self._local_warming):
+                self._local_warming = True
+
+                def warm():
+                    try:
+                        self._get_engine("local")
+                    except Exception as exc:
+                        log.debug("local warm-up failed: %s", exc)
+                    finally:
+                        self._local_warming = False
+
+                threading.Thread(target=warm, daemon=True).start()
+        except Exception:
+            log.debug("trial notices failed", exc_info=True)
+
+    def _notify(self, msg: str) -> bool:
+        """True when the tray accepted the message; without a tray it only prints."""
         try:
             if self.tray is not None and self.tray.icon is not None:
                 self.tray.icon.notify(msg, "Pipevoice")
-                return
+                return True
         except Exception:
             pass
         print(msg)
+        return False
 
     def check_for_updates(self, manual: bool = False) -> None:
         def work():
@@ -2222,14 +2342,15 @@ class App:
             if last is None:
                 last = mtime
                 continue
-            if mtime != last:
-                last = mtime
+            if mtime != last or self.cfg._read_failed:   # started on a locked file: read it now
                 try:
-                    self._reload_config()
+                    if self._reload_config() is not False:
+                        last = mtime   # a locked file is tried again on the next poll
                 except Exception as exc:
+                    last = mtime
                     print("config reload error:", exc, file=sys.stderr)
 
-    def _reload_config(self) -> None:
+    def _reload_config(self) -> bool:
         # Pick up any API key the settings window just saved to the .env file.
         try:
             config.reload_keys()
@@ -2237,6 +2358,8 @@ class App:
             pass
 
         old, new = self.cfg, config.Config.load()
+        if new._read_failed:   # locked: keep what we have
+            return False
         self.cfg = new  # hotkey/mode/output read live via lambdas
         self._meeting.device = config.device_arg(new)
         # A changed "Save meetings to" was ignored until restart, so the next
@@ -2273,6 +2396,7 @@ class App:
 
         self.tray.update()
         self._sync_cloud()
+        return True
 
     # ---- helpers ----------------------------------------------------------
     def _release(self) -> None:
@@ -2311,8 +2435,12 @@ class App:
             from . import cloud, welcome
             # Checked again here: the key may have been pasted in Settings since.
             remind = welcome.unfinished_signup and not cloud.has_licence()
+            trial = cloud.load_trial()
+            show_end = bool(trial and trial["ended"] and not trial["end_shown"]
+                            and not cloud.has_licence())
         except Exception:
             log.exception("unfinished sign-up check failed")
+            show_end = False
         changed = bool(self.cfg.last_version and self.cfg.last_version != ver)
         updated = f"Updated to Pipevoice {ver}. Tray menu, About, to see what's new."
         try:
@@ -2321,12 +2449,20 @@ class App:
             action = _after_update(_upd.take_pending(ver), changed)
             if action == "about":
                 self.open_settings(tab="About")
+                show_end = False  # one Settings window per launch: the end card waits
             elif action == "toast" and not remind:
                 self._notify(updated)
         except Exception:
             log.exception("post-update About failed")
             if changed and not remind:
                 self._notify(updated)
+        if show_end:
+            try:
+                if self.open_settings(tab="Settings", select="cloud"):
+                    cloud.update_trial(trial["id"], end_shown=True)   # else: tried again at the next launch
+                    remind = False  # the card replaces the sign-up reminder
+            except Exception:
+                log.exception("trial end card failed")
         if remind:
             self._notify(welcome.UNFINISHED_TOAST)
 

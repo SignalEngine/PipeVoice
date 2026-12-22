@@ -56,6 +56,11 @@ INSTALL_TITLE = "Talk faster than you type."
 INSTALL_SUB = "You can change this any time in Settings."
 KEEP_SETUP = "Keep my current setup"
 TRIAL_WARNING = "Free mode does not cancel your Cloud trial. Cancel it here before day 7 ↗"
+TRIAL_WARNING_ON_TRIAL = ("The free trial does not cancel your paid Cloud trial. "
+                          "Cancel it here before day 7 ↗")
+SAVE_FAILED = "Could not save your choice. Try again."
+TRIAL_USED = "Your 30 free minutes are used."
+TRIAL_START_FAILED = "Could not start the free trial. Use Free mode for now."
 LAST_LINE = "Press Done, then use your hotkey. Dictation starts when this window closes."
 UNFINISHED_TOAST = ("To finish Cloud: right-click PipeVoice → Get PipeVoice Cloud… "
                     "and paste your key.")
@@ -86,26 +91,37 @@ def apply_choice(cfg, choice: str):
     return cfg
 
 
-def ready_lines(cfg, choice: str, trial_started: bool = False,
-                was_local: bool = False) -> list[str]:
+def ready_lines(cfg, choice: str, checkout_opened: bool = False,
+                was_local: bool = False, on_trial: bool = False,
+                cloud_voices: bool = False) -> list[str]:
     """The READY step's text. choice is "cloud" or "local"."""
     key = _pretty(cfg.hotkey)
     how = (f"Press {key}, speak, then press {key} again." if cfg.mode == "toggle"
            else f"Hold {key}, speak, then let go.")
     mode = "PipeVoice Cloud" if choice == "cloud" else "Free mode"
     lines = [f"You're on {mode}.", f"Click in any text box. {how}"]
+    if choice == "cloud" and on_trial:
+        left = cloud.trial_minutes(cloud.load_trial())[1] if cloud.load_trial() else 30
+        lines[0] = f"You're on PipeVoice Cloud. {left} free minutes, no card."
     if choice == "local" and not was_local:  # Free mode users already have the model
         lines.append("The first time, PipeVoice downloads its speech model (150 MB, "
                      "a minute or two).")
     lines += ["No words? Allow the microphone in Windows Settings → Privacy & security.",
               "PipeVoice lives in the tray by the clock. Right-click it for Settings."]
-    if choice == "cloud":
-        if trial_started:
+    if choice == "cloud" and on_trial:
+        lines.append("Your audio goes to our server only while Cloud is on. "
+                     "When the minutes end, Free mode takes over on this PC.")
+        if checkout_opened:
+            lines.append(TRIAL_WARNING_ON_TRIAL)
+    elif choice == "cloud":
+        if checkout_opened:
             end = datetime.date.today() + datetime.timedelta(days=7)
             lines.append(f"If you just started your free week, it ends on {end.day} {end:%B}.")
         lines.append(CANCEL_LINK)
-    elif trial_started:
+    elif checkout_opened:
         lines.append(TRIAL_WARNING)
+    if choice == "local" and cloud_voices:
+        lines.append("The Voices or apps you set to Cloud still send audio to our server.")
     return lines + [LAST_LINE]
 
 
@@ -264,7 +280,7 @@ def show_welcome(existing: bool = False) -> bool:
     cards = region(1, sticky="new", pady=(px(GAP), 0))
     for column in (0, 1):  # equal halves of WRAP, CARD_GAP between them
         cards.grid_columnconfigure(column, weight=1, uniform="card", minsize=px(WRAP // 2))
-    trial = {"started": False}
+    checkout = {"opened": False}
     activating = {"now": False}  # "later" and X wait: a later save would undo Cloud
 
     def card(column, badge, badge_color, name, accent=False):
@@ -288,7 +304,7 @@ def show_welcome(existing: bool = False) -> bool:
     def say(parent, value, fg=BODY, role="body", gap=INNER):
         return text(parent, value, fg=fg, role=role, wrap_at=CARD_WRAP, pady=px((gap, 0)))
 
-    ready = {"view": None}
+    ready = {"view": None, "cloud_voices": False}
 
     def show_ready(choice):
         header.destroy()
@@ -299,9 +315,9 @@ def show_welcome(existing: bool = False) -> bool:
         view = ready["view"] = region(1, sticky="new", pady=(px(TOP), 0))
         canvas.yview_moveto(0)
         text(view, "You're ready.", fg=GOOD, role="title")
-        for line in ready_lines(cfg, choice, trial_started=trial["started"],
-                                was_local=was_local):
-            if line in (CANCEL_LINK, TRIAL_WARNING):
+        for line in ready_lines(cfg, choice, checkout_opened=checkout["opened"],
+                                was_local=was_local, on_trial=on_trial, cloud_voices=ready["cloud_voices"]):
+            if line in (CANCEL_LINK, TRIAL_WARNING, TRIAL_WARNING_ON_TRIAL):
                 link(view, line, portal, pady=px((12, 0)))
             else:
                 text(view, line, fg=FG, pady=px((12, 0)))
@@ -318,28 +334,46 @@ def show_welcome(existing: bool = False) -> bool:
                  wraplength=px(WRAP - 160), font=font("body")).pack(side="left")
         fit()
 
-    def choose(choice):
-        apply_choice(cfg, choice).save()
+    on_trial = False  # READY text: Cloud chosen on the free minutes
+
+    def choose(choice, trial=False):
+        nonlocal on_trial, cfg
+        cfg = config.Config.load()  # another window may have saved since this one opened
+        cfg.welcome_v2_seen = True
+        if cfg._read_failed or not apply_choice(cfg, choice).save("engine"):  # READY says where the audio goes: only when it is true
+            save_error.pack(side="left", padx=px((12, 0)))
+            fit()
+            return
+        on_trial = trial
+        try:  # Free mode leaves a Voice or app that names Cloud sending audio (from what was just saved)
+            ready["cloud_voices"] = (choice == "local" and cloud.names_cloud(cfg.voices, cfg.profiles)
+                                     and cloud.has_access())
+        except Exception:
+            ready["cloud_voices"] = False
         show_ready(choice)
 
     # --- PipeVoice Cloud ---
     licensed = cloud.has_licence()  # already a subscriber: nothing to buy or paste
-    badge, badge_color = ("ACTIVE", GOOD) if licensed else ("7 DAYS FREE", ACCENT)
+    free = {} if licensed else cloud.load_trial()
+    state = "licence" if licensed else ("none" if not free else "ended" if free["ended"] else "active")
+    badge, badge_color = (("ACTIVE", GOOD) if licensed else
+                          ("7 DAYS FREE", ACCENT) if state == "ended" else
+                          ("30 MINUTES FREE", ACCENT))
     top, bottom = card(0, badge, badge_color, "PipeVoice Cloud", accent=True)
-    price = "" if licensed else " Then £3 a month or £25 a year."
+    price = "" if licensed or state != "ended" else " Then £3 a month or £25 a year."
     say(top, "Best accuracy. Nothing to set up." + price)
-    if not licensed:
+    if state == "ended":
         say(top, "Card needed. Nothing is charged for 7 days. Cancel any time.",
             fg=MUTED, role="caption", gap=4)
     say(top, "Your audio is turned into text on our server.", fg=MUTED, role="caption")
 
-    def start_trial():
-        trial["started"] = True
+    def open_checkout():
+        checkout["opened"] = True
         try:
             root.attributes("-topmost", False)  # let the checkout page come forward
         except Exception:
             pass
-        webbrowser.open(cloud.CHECKOUT_URL)
+        webbrowser.open(cloud.CHECKOUT_URL_WELCOME)
         open_key_box()
 
     def open_key_box():
@@ -351,15 +385,52 @@ def show_welcome(existing: bool = False) -> bool:
 
     key_box = tk.Frame(bottom, bg=CARD)  # packed by open_key_box
     have_key = tk.Label(bottom)  # replaced by the link when there is no licence
+    trial_btn = None  # the free-trial button, when this card has one
     if licensed:
         say(bottom, "Cloud is already active on this PC.", fg=GOOD, gap=0)
         button(bottom, "Keep using Cloud" if cfg.engine == "cloud" else "Use Cloud",
                lambda: choose("cloud"),
                primary=True).holder.pack(fill="x", pady=px((INNER, 0)))
-    else:
-        button(bottom, "Start free week", start_trial, primary=True).holder.pack(fill="x")
+    elif state == "ended":  # as before the trial existed
+        button(bottom, "Start free week", open_checkout, primary=True).holder.pack(fill="x")
         say(bottom, "Opens checkout in your browser. Keep this window open.",
             fg=MUTED, role="caption", gap=4)
+        have_key = link(bottom, "I already have a licence key", lambda: open_key_box(),
+                        role="caption", wrap_at=CARD_WRAP, pady=px((4, 0)))
+    else:
+        def try_free():   # both buttons: things may have changed since they were drawn
+            if cloud.has_licence():   # activated here, but the choice could not be saved
+                choose("cloud")
+                return
+            try:
+                trial = cloud.start_trial()
+                if trial["ended"]:  # an old trial: never say "You're on Cloud"
+                    start_error.config(text=TRIAL_USED)
+                    start_error.pack(anchor="w", pady=px((4, 0)))
+                    fit()
+                    return
+            except Exception as exc:
+                log.warning("could not start the free trial: %s", type(exc).__name__)
+                start_error.config(text=TRIAL_START_FAILED)
+                start_error.pack(anchor="w", pady=px((4, 0)))
+                fit()
+                return
+            choose("cloud", trial=True)
+
+        if state == "none":
+            trial_btn = button(bottom, "Try Cloud free", try_free, primary=True)
+            trial_btn.holder.pack(fill="x")
+            say(bottom, "No card, no sign-up. After 30 minutes you move to Free mode.",
+                fg=MUTED, role="caption", gap=4)
+        else:
+            trial_btn = button(bottom, "Use Cloud", try_free, primary=True)
+            trial_btn.holder.pack(fill="x")
+            say(bottom, f"{cloud.trial_minutes(free)[1]} free minutes left.",
+                fg=MUTED, role="caption", gap=4)
+        start_error = tk.Label(bottom, text="", bg=CARD, fg=FG, justify="left",
+                               wraplength=px(CARD_WRAP), font=font("caption"))
+        link(bottom, "Subscribe", open_checkout, role="caption",
+             wrap_at=CARD_WRAP, pady=px((4, 0)))
         have_key = link(bottom, "I already have a licence key", lambda: open_key_box(),
                         role="caption", wrap_at=CARD_WRAP, pady=px((4, 0)))
     say(key_box, "After checkout, press 'Get my licence key' on the page you land on. "
@@ -389,13 +460,15 @@ def show_welcome(existing: bool = False) -> bool:
         activating["now"] = False
         if not cards.winfo_exists():
             return  # a late answer after Free mode was chosen: keep their choice
-        if ok:
-            choose("cloud")
-            return
         later_btn.config(state="normal")
         activate_btn.config(state="normal")
         free_btn.config(state="normal")
+        if trial_btn is not None:
+            trial_btn.config(state="normal")
         status.config(text=message)
+        if ok:
+            choose("cloud")
+            return
         free_instead.pack(anchor="w", pady=px((4, 0)))
         fit()
 
@@ -405,6 +478,8 @@ def show_welcome(existing: bool = False) -> bool:
         later_btn.config(state="disabled")
         activate_btn.config(state="disabled")
         free_btn.config(state="disabled")  # one choice at a time
+        if trial_btn is not None:
+            trial_btn.config(state="disabled")
         free_instead.pack_forget()
         status.config(text="Activating…")
         status.pack(anchor="w", pady=px((8, 0)))
@@ -447,7 +522,7 @@ def show_welcome(existing: bool = False) -> bool:
 
     def leave(go_to_settings):
         global unfinished_signup
-        unfinished_signup = trial["started"] and not cloud.has_licence()
+        unfinished_signup = checkout["opened"] and not cloud.has_licence()
         result["go"] = go_to_settings
         root.destroy()
 
@@ -472,6 +547,7 @@ def show_welcome(existing: bool = False) -> bool:
     link(footer, "Advanced setup", go, fg=MUTED).pack_configure(side="left", anchor="center")
     later_btn = button(footer, KEEP_SETUP if existing else "I'll set up later", later)
     later_btn.holder.pack(side="right")
+    save_error = tk.Label(footer, text=SAVE_FAILED, bg=BG, fg=FG, font=font("caption"))  # packed by choose
 
     root.update_idletasks()
     fit()

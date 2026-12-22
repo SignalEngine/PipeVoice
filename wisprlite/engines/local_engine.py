@@ -13,6 +13,19 @@ import numpy as np
 from .base import Engine, OnPartial, Session
 
 
+def model_on_disk(size: str) -> bool:
+    """True when the Whisper model is already on this PC. Never downloads."""
+    try:
+        import os
+        if os.path.isdir(size):
+            return True
+        from faster_whisper.utils import download_model
+        download_model(size, local_files_only=True)
+        return True
+    except Exception:
+        return False
+
+
 class _LocalSession(Session):
     def __init__(self, engine: "LocalEngine", on_partial: Optional[OnPartial]) -> None:
         self._engine = engine

@@ -6,6 +6,7 @@ Every failure raises, so app._fallback runs the same audio through local Whisper
 from __future__ import annotations
 
 import json
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -40,6 +41,14 @@ def split_audio(audio: np.ndarray) -> list:
     chunks.append(audio[start:])
     return chunks
 
+# Trial 403 (server switch off): send no trial clips until this monotonic time.
+_trial_blocked_until = 0.0
+TRIAL_BLOCK_SECONDS = 3600
+TRIAL_USED = "Free Cloud minutes used"
+TRIAL_UNAVAILABLE = "The free trial is not available right now"
+TRIAL_BUSY = "The free trial is busy"
+CLOUD_OFF = "Cloud is off"
+
 _ERRORS = {401: "Cloud licence not valid", 402: "Cloud monthly limit reached",
            413: "Clip too long for Cloud"}
 
@@ -47,6 +56,10 @@ _ERRORS = {401: "Cloud licence not valid", 402: "Cloud monthly limit reached",
 class _CloudSession(Session):
     def __init__(self, engine: "CloudEngine") -> None:
         self._engine = engine
+        self._paid = cloud.has_licence()   # a licence removed mid-clip must not move the clip to the trial
+        # settings -> engine name for THIS clip. Default: the main engine.
+        # app._on_start sets the clip's own Voice or app-profile route.
+        self.route = lambda c: c.engine
 
     def finish(self, audio: np.ndarray) -> str:
         if audio is None or audio.size == 0:
@@ -58,9 +71,15 @@ class _CloudSession(Session):
     def _send(self, wav: bytes) -> str:
         if len(wav) > MAX_WAV_BYTES:
             raise RuntimeError("Clip too long for Cloud")
-        key = cloud.load().get("key")
+        key = cloud.credential()  # read for every part: the trial may end between parts
         if not key:  # removed during this utterance: upload nothing
+            trial = cloud.load_trial()
+            raise RuntimeError(TRIAL_USED if trial and trial["ended"] else "Cloud licence not valid")
+        is_trial = key.startswith("pvt_")
+        if is_trial and self._paid:
             raise RuntimeError("Cloud licence not valid")
+        if is_trial and time.monotonic() < _trial_blocked_until:
+            raise RuntimeError(TRIAL_UNAVAILABLE)
         url = cloud.stt_url()
         if self._engine.language:
             url += "?" + urllib.parse.urlencode({"lang": self._engine.language})
@@ -68,14 +87,57 @@ class _CloudSession(Session):
                    "Content-Type": "audio/wav", "User-Agent": cloud.USER_AGENT}
         if self._engine.prompt:
             headers["X-Prompt"] = urllib.parse.quote(self._engine.prompt[:MAX_PROMPT_CHARS], safe="")
+        req = urllib.request.Request(url, data=wav, method="POST", headers=headers)
+        # Last step before anything (headers included) leaves this PC. shortcut: a save in
+        # the milliseconds between here and the send is not seen; closing that needs the
+        # settings lock held for the whole upload.
+        if not cloud.allowed_now(self.route):
+            raise RuntimeError(CLOUD_OFF)
+        if cloud.credential() != key:
+            raise RuntimeError("Cloud licence not valid")
         try:
-            req = urllib.request.Request(url, data=wav, method="POST", headers=headers)
             with urllib.request.urlopen(req, timeout=30) as resp:
-                text = json.loads(resp.read())["text"]
-            return text.strip()
+                body = json.loads(resp.read())
+            text = body["text"].strip()
+            if is_trial and body.get("trial") is True:
+                self._save_usage(key, body)
+            return text
         except urllib.error.HTTPError as exc:
+            if is_trial:
+                self._trial_error(key, exc)
             raise RuntimeError(_ERRORS.get(exc.code, "Cloud unavailable")) from exc
         except Exception as exc:
+            raise RuntimeError("Cloud unavailable") from exc
+
+    @staticmethod
+    def _save_usage(trial_id: str, body: dict) -> None:
+        used, cap = body.get("used_seconds"), body.get("cap_seconds")
+        if not all(cloud.good_number(v) for v in (used, cap)):
+            return
+        cloud.update_trial(trial_id, used=used, cap=cap, **({"ended": True} if used >= cap else {}))
+
+    @staticmethod
+    def _trial_error(trial_id: str, exc: urllib.error.HTTPError) -> None:
+        """A trial reply the paid path would word differently. Returns for other errors."""
+        global _trial_blocked_until
+        try:
+            body = json.loads(exc.read())
+        except Exception:
+            body = None
+        name = body.get("error") if isinstance(body, dict) else None
+        if exc.code == 402 and name == "trial_used":
+            fields = {"ended": True}
+            used, cap = body.get("used_seconds"), body.get("cap_seconds")
+            if all(cloud.good_number(v) for v in (used, cap)):
+                fields.update(used=used, cap=cap)
+            cloud.update_trial(trial_id, **fields)
+            raise RuntimeError(TRIAL_USED) from exc
+        if exc.code == 403 and name == "trial_unavailable":
+            _trial_blocked_until = time.monotonic() + TRIAL_BLOCK_SECONDS
+            raise RuntimeError(TRIAL_UNAVAILABLE) from exc
+        if exc.code == 503 and name == "trial_busy":
+            raise RuntimeError(TRIAL_BUSY) from exc
+        if exc.code == 402:  # a trial never says "monthly limit"
             raise RuntimeError("Cloud unavailable") from exc
 
 

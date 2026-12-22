@@ -33,6 +33,8 @@ MAP = {
             "General", "Engine", "Accent / language",
             "Microphone", "Show all endpoints",
             "PipeVoice Cloud", "Licence key",
+            "More accurate than Free mode on fast speech. Cloud sends your audio to our server "
+            "to turn it into text. Free mode keeps it on this PC.",
             "API keys", "Gemini key", "Groq key", "Deepgram key", "OpenAI key", "OpenRouter key",
             "Models", "Gemini model", "Groq model", "Deepgram model", "Local model size",
             "Local: device", "Local: compute type",
@@ -91,6 +93,13 @@ MAP = {
         "buttons": [],
     },
 }
+
+
+@pytest.fixture(autouse=True)
+def _own_config_dir(monkeypatch, tmp_path):
+    """The map is a fresh install's, not whatever trial.json this machine has."""
+    from wisprlite import config
+    monkeypatch.setattr(config, "config_dir", lambda: tmp_path)
 
 
 def check_map(found, expected):

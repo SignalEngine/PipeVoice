@@ -224,26 +224,45 @@ def main() -> None:
     for p in (cfg.profiles or []):
         if isinstance(p, dict):
             add_card((p.get("match") or {}).get("exe", ""), p.get("voice", ""))
+            cards[-1]["orig"] = p   # kept as read (title rules too) unless edited
     if not cfg.profiles:
         add_card()
 
-    def save():
-        out = []
-        for card in cards:
+    def row(card):
+        exe = card["exe"].get().split("—")[0].strip().lower()
+        if not exe:
+            return None
+        return ({"name": exe, "match": {"exe": exe}, "voice": card["voice"].get()})
+
+    def apply(item, card, touched):
+        if "voice" in touched:
+            item["voice"] = card["voice"].get()
+        if "exe" in touched:
             exe = card["exe"].get().split("—")[0].strip().lower()
-            if not exe:
-                continue
-            out.append({"name": exe, "match": {"exe": exe}, "voice": card["voice"].get()})
-        # Reload first so we only change `profiles`, not other settings the user
-        # may have edited in the Settings window meanwhile.
-        fresh = config.Config.load()
-        fresh.profiles = out
-        fresh.save()
+            old = item.get("match") or {}
+            if not exe and "exe" in old:
+                return None   # an emptied app box removes the profile, as it always did
+            if exe and exe != old.get("exe"):
+                item["match"], item["name"] = {"exe": exe}, exe   # a new app: hidden filters do not carry over
+        return item
+
+    for card in cards:
+        config.watch_card(card)
+
+    def save():
+        # Only this list, and only if no other window saved it since this one opened.
+        result = config.save_editor_list("profiles", cfg.profiles, config.editor_list(cards, row, apply))
+        if result in ("failed", "changed"):   # keep the window open: closing would lose the edits
+            save_error.config(text="Not saved: App profiles were changed in another window. Close and reopen."
+                              if result == "changed" else "Could not save. Try again.")
+            return
         root.destroy()
 
     ttk.Button(footer, text="+ Add app profile", command=lambda: add_card()).pack(side="left")
     ttk.Button(footer, text="Save", style="Accent.TButton", command=save).pack(side="right")
     ttk.Button(footer, text="Cancel", command=root.destroy).pack(side="right", padx=px((0, 8)))
+    save_error = tk.Label(footer, text="", bg=BG, fg=ACCENT)
+    save_error.pack(side="right", padx=px((0, 12)))
 
     root.update_idletasks()
     sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()

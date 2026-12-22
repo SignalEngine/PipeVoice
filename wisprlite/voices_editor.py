@@ -183,39 +183,61 @@ def main() -> None:
     for v in (cfg.voices or []):
         if isinstance(v, dict):
             add_card(v)
+            cards[-1]["orig"] = v   # kept as read unless edited
     if not cfg.voices:
         add_card()
 
+    def row(card):
+        r = fields(card)
+        return r if r["name"] else None
+
+    VOICE_FIELDS = {"name": "name", "style": "cleanup_style", "instruction": "cleanup_instruction",
+                    "engine": "engine", "auto_enter": "auto_enter", "output": "output_mode",
+                    "ai_cleanup": "ai_cleanup"}
+
+    def apply(item, card, touched):
+        r = fields(card)
+        if "name" in touched and not r["name"]:
+            return None   # the user cleared the name
+        for k in touched:
+            if k in VOICE_FIELDS:
+                item[VOICE_FIELDS[k]] = r[VOICE_FIELDS[k]]
+        return item
+
+    def fields(card):
+        name = card["name"].get().strip()
+        style = _value_for(card["style"].get(), STYLES)
+        ae_key = _value_for(card["auto_enter"].get(), AUTO)   # "leave"/"yes"/"no"
+        auto_enter = None if ae_key == "leave" else (ae_key == "yes")
+        ac_key = _value_for(card["ai_cleanup"].get(), CLEANUP)  # "leave"/"on"/"off"
+        ai_cleanup = None if ac_key == "leave" else (ac_key == "on")
+        return ({
+            "name": name,
+            "cleanup_style": style,
+            "cleanup_instruction": card["instruction"].get().strip(),
+            "engine": _value_for(card["engine"].get(), ENGINES),
+            "auto_enter": auto_enter,
+            "output_mode": _value_for(card["output"].get(), OUTPUTS),
+            "ai_cleanup": ai_cleanup,
+        })
+
+    for card in cards:
+        config.watch_card(card)
+
     def save():
-        out = []
-        for card in cards:
-            name = card["name"].get().strip()
-            if not name:
-                continue
-            style = _value_for(card["style"].get(), STYLES)
-            ae_key = _value_for(card["auto_enter"].get(), AUTO)   # "leave"/"yes"/"no"
-            auto_enter = None if ae_key == "leave" else (ae_key == "yes")
-            ac_key = _value_for(card["ai_cleanup"].get(), CLEANUP)  # "leave"/"on"/"off"
-            ai_cleanup = None if ac_key == "leave" else (ac_key == "on")
-            out.append({
-                "name": name,
-                "cleanup_style": style,
-                "cleanup_instruction": card["instruction"].get().strip(),
-                "engine": _value_for(card["engine"].get(), ENGINES),
-                "auto_enter": auto_enter,
-                "output_mode": _value_for(card["output"].get(), OUTPUTS),
-                "ai_cleanup": ai_cleanup,
-            })
-        # Reload first so we only change `voices`, not other settings the user may
-        # have edited in the Settings window meanwhile.
-        fresh = config.Config.load()
-        fresh.voices = out
-        fresh.save()
+        # Only this list, and only if no other window saved it since this one opened.
+        result = config.save_editor_list("voices", cfg.voices, config.editor_list(cards, row, apply))
+        if result in ("failed", "changed"):   # keep the window open: closing would lose the edits
+            save_error.config(text="Not saved: Voices were changed in another window. Close and reopen."
+                              if result == "changed" else "Could not save. Try again.")
+            return
         root.destroy()
 
     ttk.Button(footer, text="+ Add voice", command=lambda: add_card()).pack(side="left")
     ttk.Button(footer, text="Save", style="Accent.TButton", command=save).pack(side="right")
     ttk.Button(footer, text="Cancel", command=root.destroy).pack(side="right", padx=px((0, 8)))
+    save_error = tk.Label(footer, text="", bg=BG, fg=ACCENT)
+    save_error.pack(side="right", padx=px((0, 12)))
 
     root.update_idletasks()
     sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()

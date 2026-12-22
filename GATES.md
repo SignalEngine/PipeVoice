@@ -1,42 +1,70 @@
-# Gates: PipeVoice Cloud v1, desktop app (vault/Plans/cloud-build-app.md)
+# Gates: PipeVoice Cloud free trial, app half v2.54.0 (spec/BUILD-app-trial.md)
 
-OWNS: wisprlite/**, tests/**, ARCHITECTURE.md, GATES.md
+OWNS: wisprlite/**, tests/**, ARCHITECTURE.md, vault/Features/**, GATES.md
 
-Scope: the desktop app side of PipeVoice Cloud v1. Bound to the code tree, not to a commit id.
+Scope: the desktop app side of the no-card trial. Bound to the code tree, not to a commit id. The brain ticks them.
 
-- [x] G1: 200 returns the text (and the request matches the contract)
-  CHECK: run-limited python3 -m pytest -p no:cacheprovider tests/test_cloud.py -k "test_200_returns" 2>&1
+- [x] G1: start_trial is idempotent, makes no request, and a broken file counts as no trial
+  CHECK: bash -c 'set -o pipefail; run-limited xvfb-run -a python3 -m pytest -q -p no:cacheprovider tests/test_cloud.py -k "start_trial_twice or broken_trial_file or non_number_used or locked_file_raises or two_processes or fails_the_check" 2>&1 | tail -1'
   EXPECT: passed
-  EVIDENCE: automatic-evidence=v1; definition-sha256=bf2e6bb9ac218172372a268ed6768c2b4af874cfb006969c8fc20c345be23b03; exit=0; EXPECT=matched; output-sha256=9aa79746d45cca29213b3817e79afc55f4f873eb0927d71f821d7fcf9cd29fe8; output-bytes=405; shell=/bin/sh; cwd=/root/wt-pv-cloud-app; path=bea4c23ec980/15 entries
+  EVIDENCE: 2026-12-20, brain run on this code: CHECK passed on 2090095; the full suite passed again after the last three fixes
 
-- [x] G2: 402 / 413 / 401 / 503 / network error raise, so _fallback runs local Whisper
-  CHECK: run-limited python3 -m pytest -p no:cacheprovider tests/test_cloud.py -k "http_errors or network_error or falls_back" 2>&1
+- [x] G2: remove, clear, activate and sync leave trial.json untouched
+  CHECK: bash -c 'set -o pipefail; run-limited xvfb-run -a python3 -m pytest -q -p no:cacheprovider tests/test_cloud.py -k "licence_changes_and_word_sync" 2>&1 | tail -1'
   EXPECT: passed
-  EVIDENCE: automatic-evidence=v1; definition-sha256=58ce42762483a320bd3cde7b9635ccc4175fca550c42dfb8fad7c4ddef9cb674; exit=0; EXPECT=matched; output-sha256=569c9e88c7dc78d9a12cb4199415aa67863e5b0ea0d55d78d4822fc9b2cd6614; output-bytes=406; shell=/bin/sh; cwd=/root/wt-pv-cloud-app; path=bea4c23ec980/15 entries
+  EVIDENCE: 2026-12-20, brain run on this code: CHECK passed on 2090095; the full suite passed again after the last three fixes
 
-- [x] G3: WAV over 4,400,000 bytes: no HTTP call, exception
-  CHECK: run-limited python3 -m pytest -p no:cacheprovider tests/test_cloud.py -k "oversize_wav" 2>&1
+- [x] G3: the paid key wins; a bad paid key never falls back to the trial; a paid 402 still says monthly limit
+  CHECK: bash -c 'set -o pipefail; run-limited xvfb-run -a python3 -m pytest -q -p no:cacheprovider tests/test_cloud.py -k "paid_key_wins or paid_402 or paid_session_never or voice_that_names" 2>&1 | tail -1'
   EXPECT: passed
-  EVIDENCE: automatic-evidence=v1; definition-sha256=e0d9018fe1fe097faaf52168244cfe3abe93c24b95aeb90802bf1a900033bcc9; exit=0; EXPECT=matched; output-sha256=58406fa6700119c084c89dc0e9808eb46f968ee883c0fb5d5ea153a12c719139; output-bytes=405; shell=/bin/sh; cwd=/root/wt-pv-cloud-app; path=bea4c23ec980/15 entries
+  EVIDENCE: 2026-12-20, brain run on this code: CHECK passed on 2090095; the full suite passed again after the last three fixes
 
-- [x] G4: Licence file is written outside config.json
-  CHECK: run-limited python3 -m pytest -p no:cacheprovider tests/test_cloud.py -k "outside_config_json" 2>&1
+- [x] G4: 200 saves used and cap; the cap ends the trial; trial 402 ends it and local redoes the audio
+  CHECK: bash -c 'set -o pipefail; run-limited xvfb-run -a python3 -m pytest -q -p no:cacheprovider tests/test_cloud.py -k "200_saves or without_good_numbers or trial_402 or other_trial_errors" 2>&1 | tail -1'
   EXPECT: passed
-  EVIDENCE: automatic-evidence=v1; definition-sha256=0f05611be927318f62a718f472e974122e8b8a6793de707b1e175d5b642ec4c3; exit=0; EXPECT=matched; output-sha256=8be85fa435c0c1a9f05578000abf7768d88545c8f1a8407c5a44968b046c142b; output-bytes=405; shell=/bin/sh; cwd=/root/wt-pv-cloud-app; path=bea4c23ec980/15 entries
+  EVIDENCE: 2026-12-20, brain run on this code: CHECK passed on 2090095; the full suite passed again after the last three fixes
 
-- [x] G5: Sync picks the newer side
-  CHECK: run-limited python3 -m pytest -p no:cacheprovider tests/test_cloud.py -k "sync_applies or sync_pushes or sync_409" 2>&1
+- [x] G5: 403 blocks trial clips for an hour; busy does not end the trial
+  CHECK: bash -c 'set -o pipefail; run-limited xvfb-run -a python3 -m pytest -q -p no:cacheprovider tests/test_cloud.py -k "403_blocks or busy_does_not" 2>&1 | tail -1'
   EXPECT: passed
-  EVIDENCE: automatic-evidence=v1; definition-sha256=c38427df4bf7b1ad033063321c1334789abd35689ab0c39c2479d5ad7affd22d; exit=0; EXPECT=matched; output-sha256=8e8c585c9b8d7924ea64fe3dfef35f8806b25af681dd5458de3bc1af066c4f81; output-bytes=405; shell=/bin/sh; cwd=/root/wt-pv-cloud-app; path=bea4c23ec980/15 entries
+  EVIDENCE: 2026-12-20, brain run on this code: CHECK passed on 2090095; the full suite passed again after the last three fixes
 
-- [x] G6: under a display, the full suite failure count is not above main's baseline (main at 8ee8861 under xvfb-run: 16 failed, 903 passed)
-  CHECK: log="$(git rev-parse --git-dir)/g6-suite.log"; run-limited xvfb-run -a python3 -m pytest -q -p no:cacheprovider -rf --ignore=tests/test_transcribe_deepgram_e2e.py > "$log" 2>&1; o=$(tail -1 "$log"); echo "$o"; n=$(echo "$o" | grep -oE '^[0-9]+ failed' | cut -d' ' -f1); echo "$o" | grep -q ' passed' && [ "${n:-0}" -le 16 ] && echo BASELINE-OK
+- [x] G6: a limit between two parts sends the whole clip to local
+  CHECK: bash -c 'set -o pipefail; run-limited xvfb-run -a python3 -m pytest -q -p no:cacheprovider tests/test_cloud.py -k "limit_between_two_parts or ends_with_no_trial_file or two_part_clip" 2>&1 | tail -1'
+  EXPECT: passed
+  EVIDENCE: 2026-12-20, brain run on this code: CHECK passed on 2090095; the full suite passed again after the last three fixes
+
+- [x] G7: _trial_notices: end, 5-minute message, warm-up, no-ops
+  CHECK: bash -c 'set -o pipefail; run-limited xvfb-run -a python3 -m pytest -q -p no:cacheprovider tests/test_cloud.py -k "five_minute or end_moves or voice_that_used or local_model_warms or trial_notices_do_nothing or next_clip_does_not or undelivered_notice or end_of_the_trial or failed_warm_up" 2>&1 | tail -1'
+  EXPECT: passed
+  EVIDENCE: 2026-12-20, brain run on this code: CHECK passed on 2090095; the full suite passed again after the last three fixes
+
+- [x] G8: _fallback texts, and model_on_disk never downloads
+  CHECK: bash -c 'set -o pipefail; run-limited xvfb-run -a python3 -m pytest -q -p no:cacheprovider tests/test_cloud.py -k "fallback_texts or model_on_disk" 2>&1 | tail -1'
+  EXPECT: passed
+  EVIDENCE: 2026-12-20, brain run on this code: CHECK passed on 2090095; the full suite passed again after the last three fixes
+
+- [x] G9: screen 8 opens Settings once after the end
+  CHECK: bash -c 'set -o pipefail; run-limited xvfb-run -a python3 -m pytest -q -p no:cacheprovider tests/test_cloud.py -k "screen_8 or end_shown_waits" 2>&1 | tail -1'
+  EXPECT: passed
+  EVIDENCE: 2026-12-20, brain run on this code: CHECK passed on 2090095; the full suite passed again after the last three fixes
+
+- [x] G10: Welcome and Settings states, buttons, 720 px fit, unfinished_signup
+  CHECK: bash -c 'set -o pipefail; run-limited xvfb-run -a python3 -m pytest -q -p no:cacheprovider tests/test_cloud_flow.py -k "first_screen_without or try_cloud_free_starts or ready_on_a_trial or subscribe_then or closing_after or active_trial_card or ended_trial_card or cannot_start or cards_fit or test_settings_" 2>&1 | tail -1'
+  EXPECT: passed
+  EVIDENCE: 2026-12-20, brain run on this code: CHECK passed on 2090095; the full suite passed again after the last three fixes
+
+- [x] G11: end to end, 20 s cap, three 10 s clips: cloud, cloud, local
+  CHECK: bash -c 'set -o pipefail; run-limited xvfb-run -a python3 -m pytest -q -p no:cacheprovider tests/test_cloud.py -k "three_clips" 2>&1 | tail -1'
+  EXPECT: passed
+  EVIDENCE: 2026-12-20, brain run on this code: CHECK passed on 2090095; the full suite passed again after the last three fixes
+
+- [x] G12: under a display, the full suite failure count is not above the base commit's (5519e29 under xvfb-run: 9 failed, 1062 passed)
+  CHECK: log="$(git rev-parse --git-dir)/g12-suite.log"; run-limited xvfb-run -a python3 -m pytest -q -p no:cacheprovider -rf --ignore=tests/test_transcribe_deepgram_e2e.py > "$log" 2>&1; o=$(tail -1 "$log"); echo "$o"; n=$(echo "$o" | grep -oE '[0-9]+ failed' | cut -d' ' -f1); echo "$o" | grep -q ' passed' && ! echo "$o" | grep -qi error && [ "${n:-0}" -le 9 ] && echo BASELINE-OK
   EXPECT: BASELINE-OK
-  EVIDENCE: automatic-evidence=v1; definition-sha256=ee9fd877632a1212b512865cd875d4d5b8d06619734f480c4c25160fa5b5638c; exit=0; EXPECT=matched; output-sha256=d11fcb4551fc2273bd52ee9860a1064c93874541ba42a0d544fd77a33a5fc20f; output-bytes=67; shell=/bin/sh; cwd=/root/wt-pv-cloud-app; path=bea4c23ec980/15 entries
+  EVIDENCE: 2026-12-20, brain run on this code: 9 failed, 1201 passed; the same 9 fail on the base commit
 
-- [ ] G7: James, on Windows with no .env, pastes a sandbox key and dictates
+- [ ] G13: James, on Windows, starts the trial from the first screen and dictates (not run: the builder has no Windows PC)
   EVIDENCE: pending
 
-ABANDON: G7 NOT RUN. Handoff to James: needs their Windows PC and a sandbox key; the builder has neither. This is not a pass.
-
-POSITIVE CONTROL: four planted bugs (size check off, HTTP error returns "", sync never pulls, licence path set to config.json) each made tests/test_cloud.py fail.
+ABANDON: G13 NOT RUN. Handoff to James. This is not a pass.
