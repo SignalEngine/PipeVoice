@@ -237,15 +237,13 @@ def main() -> None:
     def apply(item, card, touched):
         if "voice" in touched:
             item["voice"] = card["voice"].get()
-        if "exe" in touched:   # other match keys (title filters) stay
+        if "exe" in touched:
             exe = card["exe"].get().split("—")[0].strip().lower()
-            match = {k: v for k, v in (item.get("match") or {}).items() if k != "exe"}
-            if exe:
-                match["exe"] = exe
-                item["name"] = exe
-            if not match:
-                return None   # the user cleared the only thing it matched on
-            item["match"] = match
+            old = item.get("match") or {}
+            if not exe and "exe" in old:
+                return None   # an emptied app box removes the profile, as it always did
+            if exe and exe != old.get("exe"):
+                item["match"], item["name"] = {"exe": exe}, exe   # a new app: hidden filters do not carry over
         return item
 
     for card in cards:

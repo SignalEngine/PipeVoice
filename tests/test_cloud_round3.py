@@ -707,3 +707,25 @@ def test_40_a_blank_named_voice_keeps_an_engine_change(monkeypatch):
 
     _drive_editor(monkeypatch, "voices_editor", script)
     assert config.Config.load().voices == [{"name": " ", "engine": "local"}]
+
+
+def test_41_clearing_the_app_removes_the_profile_even_with_a_title_filter(monkeypatch):
+    rule = {"name": "chrome.exe", "match": {"exe": "chrome.exe", "title_contains": "gmail"}, "voice": "C"}
+    config.Config(voices=_voices(), profiles=[rule]).save()
+
+    def script(widgets):
+        next(w for w in widgets if w.winfo_class() == "TCombobox" and w.get().startswith("chrome.exe")).set("")
+
+    _drive_editor(monkeypatch, "profiles", script)
+    assert config.Config.load().profiles == []
+
+
+def test_42_a_new_app_drops_the_hidden_title_filter(monkeypatch):
+    rule = {"name": "chrome.exe", "match": {"exe": "chrome.exe", "title_contains": "Gmail"}, "voice": "C"}
+    config.Config(voices=_voices(), profiles=[rule]).save()
+
+    def script(widgets):
+        next(w for w in widgets if w.winfo_class() == "TCombobox" and w.get().startswith("chrome.exe")).set("outlook.exe")
+
+    _drive_editor(monkeypatch, "profiles", script)
+    assert config.Config.load().profiles == [{"name": "outlook.exe", "match": {"exe": "outlook.exe"}, "voice": "C"}]
