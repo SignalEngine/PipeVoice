@@ -2613,12 +2613,15 @@ def main() -> None:
         try:
             from . import settings, welcome
             seen = config.Config.load()
+            trial_only = seen.welcome_v2_seen
             seen.welcome_v2_seen = seen.cloud_trial_seen = True
-            seen.save()  # before the window, so a crash cannot loop it
-            go = welcome.show_welcome(existing=True)
-            _WELCOMED = True  # only once they have seen it
-            if go:
-                settings.main()
+            # Before the window, so a crash cannot loop it. Not saved: the trial offer waits,
+            # or it would hold up dictation at every launch.
+            if seen.save() or not trial_only:
+                go = welcome.show_welcome(existing=True)
+                _WELCOMED = True  # only once they have seen it
+                if go:
+                    settings.main()
         except Exception:
             _WELCOMED = False
             log.exception("update welcome failed")

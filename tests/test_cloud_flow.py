@@ -1027,6 +1027,14 @@ def test_someone_who_saw_the_old_welcome_gets_the_trial_window_once(monkeypatch)
     assert run_main(monkeypatch) == ["run"]
 
 
+def test_no_trial_window_when_seen_cannot_be_saved(monkeypatch):
+    config.Config(welcome_v2_seen=True).save()
+    with monkeypatch.context() as m:
+        m.setattr(config.Config, "save", lambda self, *a: False)
+        assert run_main(monkeypatch) == ["run"]
+    assert run_main(monkeypatch) == [("welcome", True, True), "run"]
+
+
 @pytest.mark.parametrize("have", ["licence", "trial", "ended trial"])
 def test_no_trial_window_for_someone_with_cloud_or_a_trial(monkeypatch, have):
     config.Config(welcome_v2_seen=True).save()
