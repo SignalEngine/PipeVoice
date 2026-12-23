@@ -91,8 +91,9 @@ class _CloudSession(Session):
                    "Content-Type": "audio/wav", "User-Agent": cloud.USER_AGENT}
         if self._engine.prompt:
             headers["X-Prompt"] = urllib.parse.quote(self._engine.prompt[:MAX_PROMPT_CHARS], safe="")
-        req = urllib.request.Request(url, data=wav, method="POST", headers=headers)
         for last in (False, True):
+            # new each time: urllib changes a Request it sends through a proxy
+            req = urllib.request.Request(url, data=wav, method="POST", headers=headers)
             # Last step before anything (headers included) leaves this PC. shortcut: a save in
             # the milliseconds between here and the send is not seen; closing that needs the
             # settings lock held for the whole upload.

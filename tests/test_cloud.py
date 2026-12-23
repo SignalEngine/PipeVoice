@@ -153,7 +153,7 @@ def test_only_a_dropped_connection_is_sent_again_and_only_once(monkeypatch, fail
     sent = stub(monkeypatch, failure, failure, (200, {"text": "too late"}))
     with pytest.raises(RuntimeError, match="Cloud unavailable"):
         transcribe()
-    assert len(sent) == sends
+    assert len(sent) == sends and len({id(r) for r in sent}) == sends  # urllib changes a sent Request
 
 
 def test_cloud_turned_off_before_the_second_try_sends_nothing_more(monkeypatch):
