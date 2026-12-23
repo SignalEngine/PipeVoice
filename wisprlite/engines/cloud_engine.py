@@ -6,6 +6,7 @@ Every failure raises, so app._fallback runs the same audio through local Whisper
 from __future__ import annotations
 
 import json
+import logging
 import time
 import urllib.error
 import urllib.parse
@@ -18,7 +19,10 @@ from .. import cloud
 from .base import Engine, OnPartial, Session
 from .openai_engine import _wav_bytes
 
+log = logging.getLogger("wisprlite")
+
 MAX_WAV_BYTES = 4_400_000
+RETRY_WAIT = 0.3  # seconds before the second try after a dropped connection
 MAX_PROMPT_CHARS = 800
 # The server takes one upload of at most 4.4 MB (~137 s of 16 kHz int16), so longer
 # dictation is cut into chunks at the quietest moment near each 120 s mark.
@@ -88,26 +92,33 @@ class _CloudSession(Session):
         if self._engine.prompt:
             headers["X-Prompt"] = urllib.parse.quote(self._engine.prompt[:MAX_PROMPT_CHARS], safe="")
         req = urllib.request.Request(url, data=wav, method="POST", headers=headers)
-        # Last step before anything (headers included) leaves this PC. shortcut: a save in
-        # the milliseconds between here and the send is not seen; closing that needs the
-        # settings lock held for the whole upload.
-        if not cloud.allowed_now(self.route):
-            raise RuntimeError(CLOUD_OFF)
-        if cloud.credential() != key:
-            raise RuntimeError("Cloud licence not valid")
-        try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                body = json.loads(resp.read())
-            text = body["text"].strip()
-            if is_trial and body.get("trial") is True:
-                self._save_usage(key, body)
-            return text
-        except urllib.error.HTTPError as exc:
-            if is_trial:
-                self._trial_error(key, exc)
-            raise RuntimeError(_ERRORS.get(exc.code, "Cloud unavailable")) from exc
-        except Exception as exc:
-            raise RuntimeError("Cloud unavailable") from exc
+        for last in (False, True):
+            # Last step before anything (headers included) leaves this PC. shortcut: a save in
+            # the milliseconds between here and the send is not seen; closing that needs the
+            # settings lock held for the whole upload.
+            if not cloud.allowed_now(self.route):
+                raise RuntimeError(CLOUD_OFF)
+            if cloud.credential() != key:
+                raise RuntimeError("Cloud licence not valid")
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    body = json.loads(resp.read())
+                text = body["text"].strip()
+                if is_trial and body.get("trial") is True:
+                    self._save_usage(key, body)
+                return text
+            except urllib.error.HTTPError as exc:
+                if is_trial:
+                    self._trial_error(key, exc)
+                raise RuntimeError(_ERRORS.get(exc.code, "Cloud unavailable")) from exc
+            except OSError as exc:
+                # A dropped connection fails at once, so try once more. A timeout already took 30 s.
+                if last or isinstance(getattr(exc, "reason", exc), TimeoutError):
+                    raise RuntimeError("Cloud unavailable") from exc
+                log.info("Cloud connection dropped (%r), trying once more", exc)
+                time.sleep(RETRY_WAIT)
+            except Exception as exc:
+                raise RuntimeError("Cloud unavailable") from exc
 
     @staticmethod
     def _save_usage(trial_id: str, body: dict) -> None:

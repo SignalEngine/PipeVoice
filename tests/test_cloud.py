@@ -111,6 +111,62 @@ def test_network_error_raises(monkeypatch, failure):
         transcribe()
 
 
+def test_dropped_connection_is_tried_once_more(monkeypatch):
+    """A real server that hangs up without a reply (James's log, 23 Dec), then answers."""
+    import socket
+    import threading
+    licence()
+    monkeypatch.setattr(cloud_engine, "RETRY_WAIT", 0)
+    clips = []
+    srv = socket.create_server(("127.0.0.1", 0))
+    srv.settimeout(5)
+
+    def serve():
+        for answer in (False, True):
+            conn, _ = srv.accept()
+            with conn, conn.makefile("rb") as f:
+                size = 0
+                while (line := f.readline()) not in (b"\r\n", b""):
+                    if line.lower().startswith(b"content-length:"):
+                        size = int(line.split(b":")[1])
+                clips.append(f.read(size))
+                if answer:
+                    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 14\r\n\r\n" + b'{"text": "hi"}')
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    monkeypatch.setenv("WISPRLITE_CLOUD_URL", f"http://127.0.0.1:{srv.getsockname()[1]}/api/stt")
+    try:
+        assert transcribe() == "hi"
+    finally:
+        srv.close()
+    thread.join(5)
+    assert len(clips) == 2 and clips[0] == clips[1] and clips[0][:4] == b"RIFF"
+
+
+@pytest.mark.parametrize("failure,sends", [
+    (ConnectionResetError(), 2), (urllib.error.URLError(OSError("ssl eof")), 2),
+    (TimeoutError(), 1), (urllib.error.URLError(TimeoutError()), 1), ((503, {}), 1)])
+def test_only_a_dropped_connection_is_sent_again_and_only_once(monkeypatch, failure, sends):
+    licence()
+    monkeypatch.setattr(cloud_engine, "RETRY_WAIT", 0)
+    sent = stub(monkeypatch, failure, failure, (200, {"text": "too late"}))
+    with pytest.raises(RuntimeError, match="Cloud unavailable"):
+        transcribe()
+    assert len(sent) == sends
+
+
+def test_cloud_turned_off_before_the_second_try_sends_nothing_more(monkeypatch):
+    licence()
+    sent = stub(monkeypatch, ConnectionResetError(), (200, {"text": "leaked"}))
+    allowed = iter([True, False])
+    monkeypatch.setattr(cloud, "allowed_now", lambda route: next(allowed))
+    monkeypatch.setattr(cloud_engine, "RETRY_WAIT", 0)
+    with pytest.raises(RuntimeError, match=cloud_engine.CLOUD_OFF):
+        transcribe()
+    assert len(sent) == 1
+
+
 def test_long_dictation_is_split_into_chunks_and_joined(monkeypatch):
     # 137.5 s used to raise "Clip too long" and drop to slow local Whisper
     licence()

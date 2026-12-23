@@ -23,3 +23,7 @@ No Windows run. The Settings window stealing focus on screen 8 is untested on a 
 ## The one-time trial pop-up (2.54.1)
 
 People who updated through 2.54.0 or earlier get the update window once more (also those who saw the trial card in 2.54.0: nothing recorded that), titled "Try PipeVoice Cloud free for 30 minutes". `welcome.due(cfg)` decides at launch: not shown with a licence, with any trial (live or ended), after a new install of 2.54.1, or once `cloud_trial_seen` is saved. With a licence or trial the flag is saved too, so removing the licence later does not open it; a locked file only delays it to the next launch. The flag is saved before the window opens, so a crash cannot loop it. X and "Keep my current setup" change nothing. Dictation starts when the window closes, as with the first update welcome.
+
+## One more try after a dropped connection (2.54.2)
+
+James's log (18 to 23 Dec) had repeated "Cloud unavailable" errors; the 23 Dec clip never reached Vercel, whose firewall had blocked nothing. `_send` now sends a part once more, 0.3 s later, when the connection drops (any `OSError` except an HTTP reply or a timeout). The route and the key are checked again before the second send. The reason is logged. Known limit: if the server had already done the clip and only its reply was lost, those seconds count twice. Why the connection drops on his PC is not known.
